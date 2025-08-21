@@ -172,8 +172,9 @@ python manage.py runserver
 ## 使用示例
 
 ### 创建用户
+
 ```python
-from index.pojo.userModels import CustomUser
+from user.index.pojo.userModels import CustomUser
 
 # 创建用户
 user = CustomUser.objects.create_user(

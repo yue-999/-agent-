@@ -39,7 +39,8 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-    'index.apps.IndexConfig',
+    'user.index.apps.IndexConfig',
+    'user.ContractAgent.apps.ContractAgentConfig',
     'rest_framework',
     'rest_framework_simplejwt',
 ]
@@ -162,4 +163,5 @@ STATIC_URL = 'static/'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # 自定义用户模型
+# 需使用 app_label.ModelName 格式，这里的 app_label 为 'index'
 AUTH_USER_MODEL = 'index.CustomUser'

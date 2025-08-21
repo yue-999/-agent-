@@ -11,8 +11,8 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'DjangoProject.settings')
 sys.path.append('D:/DjangoProject')
 django.setup()
 
-from index.pojo.permissionModels import Role, UserRole
-from index.pojo.userModels import CustomUser
+from user.index.pojo.permissionModels import Role, UserRole
+from user.index.pojo.userModels import CustomUser
 
 def assign_roles_to_users():
     print("=== 为用户分配角色 ===")

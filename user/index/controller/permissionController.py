@@ -2,8 +2,8 @@ from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-from index.decorators.permission_decorators import require_permission, require_role, get_user_permissions, get_user_roles
-from index.pojo.permissionModels import Role, Permission, ApiResource, UserRole
+from user.index.decorators.permission_decorators import require_permission, require_role, get_user_permissions, get_user_roles
+from user.index.pojo.permissionModels import Role, Permission, ApiResource, UserRole
 
 
 @api_view(['GET'])

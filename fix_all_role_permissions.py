@@ -11,7 +11,7 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'DjangoProject.settings')
 sys.path.append('D:/DjangoProject')
 django.setup()
 
-from index.pojo.permissionModels import Role, Permission, RolePermission
+from user.index.pojo.permissionModels import Role, Permission, RolePermission
 
 def fix_all_role_permissions():
     print("=== 为所有角色分配权限 ===")

@@ -1,23 +1,22 @@
-from itertools import product
-
-from django.shortcuts import render
-from django.http import JsonResponse, HttpResponse
-from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_http_methods, require_POST
+from django.http import JsonResponse
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from index.service.userService import UserService
-from index.mapper.user import UserMapper
-from index.pojo.serializers import (
+from user.index.service.userService import UserService
+from user.index.mapper.user import UserMapper
+from user.index.pojo.serializers import (
     UserSerializer, UserCreateSerializer, UserUpdateSerializer, 
     UserPasswordChangeSerializer
 )
-from index.decorators.permission_decorators import require_permission, require_role
-import json
+from user.index.decorators.permission_decorators import (
+    require_permission,
+    require_role,
+    get_user_permissions,
+    get_user_roles,
+)
 
 
 @api_view(['POST'])
@@ -40,13 +39,18 @@ def login(request):
         if user:
             # 生成JWT token
             refresh = RefreshToken.for_user(user)
+            # 返回当前用户权限与角色，便于前端在登录后立即进行权限控制
+            permissions = get_user_permissions(user)
+            roles = get_user_roles(user)
             return Response({
                 "code": 200,
                 "message": "登录成功",
                 "data": {
                     "user": UserSerializer(user).data,
                     "access_token": str(refresh.access_token),
-                    "refresh_token": str(refresh)
+                    "refresh_token": str(refresh),
+                    "permissions": permissions,
+                    "roles": roles
                 }
             }, status=status.HTTP_200_OK)
         else:

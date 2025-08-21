@@ -1,7 +1,7 @@
 from django.core.management.base import BaseCommand
 from django.contrib.auth.hashers import make_password
-from index.pojo.userModels import CustomUser
-from index.pojo.permissionModels import Role, UserRole
+from user.index.pojo.userModels import CustomUser
+from user.index.pojo.permissionModels import Role, UserRole
 
 class Command(BaseCommand):
     help = '创建测试用户用于权限演示'

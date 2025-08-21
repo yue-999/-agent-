@@ -1,6 +1,5 @@
 from django.core.management.base import BaseCommand
-from django.utils import timezone
-from index.pojo.permissionModels import Role, Permission, ApiResource, RolePermission, PermissionResource, UserRole
+from user.index.pojo.permissionModels import Role, Permission, ApiResource, RolePermission, PermissionResource, UserRole
 
 
 class Command(BaseCommand):

@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>合同高级分析流式测试</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica, Arial, "Noto Sans", "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px; }
+    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+    label { min-width: 100px; color: #374151; }
+    input[type="text"], input[type="file"] { flex: 1; }
+    button { background: #2563eb; color: #fff; border: none; border-radius: 6px; padding: 8px 14px; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    pre { background: #0b1021; color: #e5e7eb; padding: 12px; border-radius: 8px; max-height: 260px; overflow: auto; white-space: pre-wrap; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { border: 1px solid #e5e7eb; padding: 8px; text-align: left; font-size: 14px; vertical-align: top; }
+    th { background: #f9fafb; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; color: #fff; }
+    .high { background: #dc2626; }
+    .medium { background: #f59e0b; }
+    .low { background: #059669; }
+  </style>
+  <script>
+    async function startStream() {
+      const fileInput = document.getElementById('file');
+      const tokenInput = document.getElementById('token');
+      const btn = document.getElementById('startBtn');
+      const out = document.getElementById('output');
+      const risksEl = document.getElementById('risks');
+      const endpoint = document.getElementById('endpoint').value.trim() || '/contract/advanced-analysis/stream/';
+      out.textContent = '';
+      risksEl.innerHTML = '';
+
+      if (!fileInput.files || !fileInput.files[0]) {
+        alert('请选择PDF文件');
+        return;
+      }
+
+      const form = new FormData();
+      form.append('contract_file', fileInput.files[0]);
+
+      btn.disabled = true;
+
+      try {
+        const headers = {};
+        const token = tokenInput.value.trim();
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+
+        const res = await fetch(endpoint, { method: 'POST', headers, body: form });
+
+        if (!res.ok || !res.body) {
+          out.textContent += `请求失败: ${res.status} ${res.statusText}\n`;
+          btn.disabled = false;
+          return;
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        function applyRisks(risks) {
+          if (!Array.isArray(risks)) return;
+          const rows = risks.map(r => {
+            const badgeCls = (r.level || 'low').toLowerCase();
+            return `<tr>
+              <td>${r.page ?? ''}</td>
+              <td>${r.start ?? ''}</td>
+              <td>${r.end ?? ''}</td>
+              <td><span class="badge ${badgeCls}">${r.level}</span></td>
+              <td>${escapeHtml(r.desc || '')}</td>
+              <td>${escapeHtml(r.text || '')}</td>
+              <td>${escapeHtml(r.suggestion || '')}</td>
+            </tr>`;
+          }).join('');
+          risksEl.innerHTML = `
+            <table>
+              <thead>
+                <tr>
+                  <th>页码</th><th>起</th><th>止</th><th>等级</th>
+                  <th>描述</th><th>片段</th><th>建议</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>`;
+        }
+
+        function escapeHtml(s) {
+          return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c]));
+        }
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split('\n\n');
+          buffer = blocks.pop() || '';
+          for (const block of blocks) {
+            let event = 'message';
+            const lines = block.split('\n');
+            let data = '';
+            for (const line of lines) {
+              if (line.startsWith('event:')) event = line.slice(6).trim();
+              if (line.startsWith('data:')) data += line.slice(5) + '\n';
+            }
+            if (event === 'message') {
+              out.textContent += data;
+            } else if (event === 'result') {
+              try {
+                const payload = JSON.parse(data);
+                applyRisks(payload?.data?.risks || []);
+              } catch (e) {
+                out.textContent += `\n[result解析失败] ${e}\n`;
+              }
+            }
+          }
+        }
+      } catch (e) {
+        out.textContent += `\n异常: ${e}\n`;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  </script>
+</head>
+<body>
+  <h2>合同高级分析（流式）测试</h2>
+
+  <div class="card">
+    <div class="row">
+      <label>PDF 文件：</label>
+      <input id="file" type="file" accept="application/pdf" />
+    </div>
+    <div class="row">
+      <label>Token（可选）：</label>
+      <input id="token" type="text" placeholder="Bearer Token" />
+    </div>
+    <div class="row">
+      <label>接口地址：</label>
+      <input id="endpoint" type="text" placeholder="/contract/advanced-analysis/stream/" />
+    </div>
+    <div class="row">
+      <button id="startBtn" onclick="startStream()">开始分析（流式）</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>模型思考/分析过程（message 流）</h3>
+    <pre id="output"></pre>
+  </div>
+
+  <div class="card">
+    <h3>最终结果（result 事件）</h3>
+    <div id="risks"></div>
+  </div>
+</body>
+</html>
+

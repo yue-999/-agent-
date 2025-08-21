@@ -1,13 +1,13 @@
 from django.urls import path
 from django.views.generic import TemplateView
-from index.controller import userController
-from index.controller import permissionController
+from user.index.controller import userController
+from user.index.controller import permissionController
 
 
 app_name = 'index'
 
 urlpatterns = [
-    path('test/mytest/',userController.test,name='test'),
+    path('test/mytest/', userController.test, name='test'),
 
     # 用户相关
     path('user/login/', userController.login, name='login'),

@@ -1,7 +1,7 @@
 from functools import wraps
 from django.http import JsonResponse
 from rest_framework import status
-from index.pojo.permissionModels import UserRole, RolePermission
+from user.index.pojo.permissionModels import UserRole, RolePermission
 
 
 def require_permission(permission_code):

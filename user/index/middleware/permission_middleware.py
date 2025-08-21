@@ -1,11 +1,10 @@
 import json
 import time
 from django.http import JsonResponse
-from django.conf import settings
 from rest_framework import status
 from rest_framework_simplejwt.tokens import AccessToken
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
-from index.pojo.userModels import CustomUser
+from user.index.pojo.userModels import CustomUser
 
 
 class PermissionMiddleware:
