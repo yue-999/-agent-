@@ -1,195 +1,214 @@
-# Django 公司管理系统
+# Django用户管理系统
 
-这是一个使用 Django 框架构建的公司管理系统，展示了如何使用 Django ORM 替代原始 SQL 查询。
+这是一个基于Django的用户管理系统，包含完整的用户认证、注册、信息管理等功能。
 
-## 功能特性
+## 项目结构
 
-- 🏢 公司信息管理（增删改查）
-- 🏗️ 部门管理
-- 🔍 公司搜索功能
-- 📊 Django Admin 后台管理
-- 🌐 RESTful API 接口
-- 💻 现代化的 Web 界面
-
-## 技术栈
-
-- **后端**: Django 5.2.5
-- **数据库**: MySQL
-- **前端**: HTML5 + CSS3 + JavaScript
-- **ORM**: Django ORM
-
-## 安装和设置
-
-### 1. 环境要求
-
-- Python 3.8+
-- MySQL 5.7+
-- pip
-
-### 2. 安装依赖
-
-```bash
-# 激活虚拟环境（如果有）
-# .venv\Scripts\activate  # Windows
-# source .venv/bin/activate  # Linux/Mac
-
-# 安装依赖
-pip install django mysqlclient
+```
+DjangoProject/
+├── DjangoProject/          # 项目配置
+│   ├── settings.py        # 项目设置
+│   └── urls.py           # 主URL配置
+├── index/                 # 主应用
+│   ├── pojo/             # 数据模型层
+│   │   ├── userModels.py # 用户模型
+│   │   └── serializers.py # 序列化器
+│   ├── service/          # 业务逻辑层
+│   │   └── userService.py # 用户服务
+│   ├── controller/       # 控制器层
+│   │   └── userController.py # 用户控制器
+│   ├── mapper/           # 数据访问层
+│   │   └── user.py       # 用户数据访问
+│   └── url/              # URL配置
+│       └── urls.py       # 应用URL配置
+└── manage.py             # Django管理脚本
 ```
 
-### 3. 数据库配置
+## 用户模型 (CustomUser)
 
-确保您的 MySQL 数据库已经创建：
+### 字段说明
 
-```sql
-CREATE DATABASE company_info_db CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+| 字段名 | 类型 | 长度 | 说明 | 约束 |
+|--------|------|------|------|------|
+| id | bigint | - | 主键 | 自增 |
+| username | varchar | 50 | 用户名 | 非空，唯一 |
+| password | varchar | 255 | 密码 | 非空 |
+| email | varchar | 100 | 邮箱 | 可空 |
+| status | tinyint | - | 状态 | 1-启用, 0-禁用 |
+| usci | varchar | 255 | 统一社会信用代码 | 可空 |
+| business_license | varchar | 255 | 营业执照 | 可空 |
+| created_at | timestamp | - | 创建时间 | 自动生成 |
+| updated_at | timestamp | - | 更新时间 | 自动更新 |
+
+### 特性
+
+- 继承自Django的AbstractUser
+- 支持JWT认证
+- 包含完整的CRUD操作
+- 支持软删除（状态管理）
+- 自动时间戳管理
+
+## API接口
+
+### 认证相关
+
+#### 用户登录
+```
+POST /api/user/login/
+Content-Type: application/json
+
+{
+    "username": "用户名",
+    "password": "密码"
+}
 ```
 
-### 4. 数据库迁移
+#### 用户注册
+```
+POST /api/user/register/
+Content-Type: application/json
 
+{
+    "username": "用户名",
+    "password": "密码",
+    "password_confirm": "确认密码",
+    "email": "邮箱",
+    "usci": "统一社会信用代码",
+    "business_license": "营业执照"
+}
+```
+
+### 用户信息管理
+
+#### 获取当前用户信息
+```
+GET /api/user/info/
+Authorization: Bearer <token>
+```
+
+#### 更新用户信息
+```
+PUT /api/user/update/
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+    "email": "新邮箱",
+    "usci": "新统一社会信用代码",
+    "business_license": "新营业执照"
+}
+```
+
+#### 修改密码
+```
+POST /api/user/change-password/
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+    "old_password": "原密码",
+    "new_password": "新密码",
+    "new_password_confirm": "确认新密码"
+}
+```
+
+### 用户管理（管理员功能）
+
+#### 获取所有用户
+```
+GET /api/users/?status=1
+Authorization: Bearer <token>
+```
+
+#### 根据ID获取用户
+```
+GET /api/users/{user_id}/
+Authorization: Bearer <token>
+```
+
+#### 更新用户状态
+```
+PUT /api/users/{user_id}/status/
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+    "status": 0  // 0-禁用, 1-启用
+}
+```
+
+#### 删除用户（软删除）
+```
+DELETE /api/users/{user_id}/delete/
+Authorization: Bearer <token>
+```
+
+## 安装和运行
+
+1. 安装依赖
 ```bash
-# 创建迁移文件
+pip install -r requirements.txt
+```
+
+2. 配置数据库
+在 `DjangoProject/settings.py` 中配置数据库连接信息
+
+3. 生成数据库迁移
+```bash
 python manage.py makemigrations
-
-# 执行迁移
 python manage.py migrate
 ```
 
-### 5. 创建超级用户
-
+4. 创建超级用户
 ```bash
 python manage.py createsuperuser
 ```
 
-### 6. 运行开发服务器
-
+5. 运行开发服务器
 ```bash
 python manage.py runserver
 ```
 
-## 使用说明
+## 使用示例
 
-### 访问地址
-
-- **主页**: http://127.0.0.1:8000/
-- **管理后台**: http://127.0.0.1:8000/admin/
-- **API 接口**: http://127.0.0.1:8000/companies/
-
-### API 接口
-
-#### 获取所有公司
-```
-GET /companies/
-```
-
-#### 获取特定公司详情
-```
-GET /companies/{id}/
-```
-
-#### 创建新公司
-```
-POST /companies/create/
-Content-Type: application/json
-
-{
-    "name": "示例公司",
-    "description": "这是一个示例公司",
-    "industry": "科技",
-    "employee_count": 100,
-    "address": "北京市朝阳区",
-    "phone": "010-12345678",
-    "email": "info@example.com"
-}
-```
-
-#### 搜索公司
-```
-GET /companies/search/?q=关键词&industry=行业
-```
-
-## 模型结构
-
-### Company 模型
-- `name`: 公司名称
-- `description`: 公司描述
-- `address`: 公司地址
-- `phone`: 联系电话
-- `email`: 邮箱地址
-- `website`: 公司网站
-- `industry`: 所属行业
-- `founded_date`: 成立日期
-- `employee_count`: 员工数量
-- `revenue`: 年收入
-- `is_active`: 是否活跃
-- `created_at`: 创建时间
-- `updated_at`: 更新时间
-
-### Department 模型
-- `company`: 所属公司（外键）
-- `name`: 部门名称
-- `description`: 部门描述
-- `manager`: 部门经理
-- `created_at`: 创建时间
-
-## 与原始 SQL 的区别
-
-### 之前的方式（不推荐）
+### 创建用户
 ```python
-from django.db import connection
+from index.pojo.userModels import CustomUser
 
-def mysql_connect():
-    with connection.cursor() as cursor:
-        cursor.execute("select * from companies")
-```
-
-### 现在的方式（推荐）
-```python
-from .models import Company
-
-# 获取所有公司
-companies = Company.objects.all()
-
-# 按条件筛选
-tech_companies = Company.objects.filter(industry='科技', is_active=True)
-
-# 创建新公司
-new_company = Company.objects.create(
-    name='新公司',
-    industry='互联网'
+# 创建用户
+user = CustomUser.objects.create_user(
+    username='testuser',
+    email='test@example.com',
+    password='password123',
+    usci='123456789012345678',
+    business_license='license123'
 )
 ```
 
-## 优势
+### 查询用户
+```python
+# 根据用户名查询
+user = CustomUser.objects.filter(username='testuser').first()
 
-1. **类型安全**: Django ORM 提供类型检查和验证
-2. **SQL 注入防护**: 自动处理 SQL 注入攻击
-3. **数据库无关性**: 可以轻松切换数据库后端
-4. **代码可读性**: 更清晰、更易维护的代码
-5. **性能优化**: 自动查询优化和缓存
-6. **迁移管理**: 自动数据库结构管理
+# 查询启用状态的用户
+active_users = CustomUser.objects.filter(status=1)
 
-## 故障排除
+# 检查用户是否启用
+if user.is_active_user:
+    print("用户已启用")
+```
 
-### 常见问题
+## 注意事项
 
-1. **数据库连接失败**
-   - 检查 MySQL 服务是否运行
-   - 验证数据库连接参数
-   - 确保数据库用户有足够权限
+1. 确保数据库表结构与模型字段匹配
+2. 密码会自动进行哈希处理
+3. 用户名和邮箱具有唯一性约束
+4. 状态字段用于软删除，不会真正删除数据
+5. 时间戳字段会自动管理
 
-2. **迁移失败**
-   - 删除 `migrations` 文件夹（除了 `__init__.py`）
-   - 重新运行 `makemigrations` 和 `migrate`
+## 扩展功能
 
-3. **模板不显示**
-   - 检查 `TEMPLATES` 设置中的路径
-   - 确保模板文件在正确位置
-
-## 贡献
-
-欢迎提交 Issue 和 Pull Request！
-
-## 许可证
-
-MIT License
+- 可以添加更多的用户字段
+- 可以实现用户角色和权限管理
+- 可以添加用户头像等文件上传功能
+- 可以实现用户登录日志记录

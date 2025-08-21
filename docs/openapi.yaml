@@ -1,0 +1,208 @@
+openapi: 3.0.3
+info:
+  title: 用户服务 API
+  version: 1.0.0
+  description: 基于 JWT 的用户服务接口
+servers:
+  - url: http://127.0.0.1:8000
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    User:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string, maxLength: 50 }
+        email: { type: string, nullable: true }
+        status: { type: integer, enum: [0,1] }
+        usci: { type: string, nullable: true }
+        business_license: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ApiResponse:
+      type: object
+      properties:
+        code: { type: integer }
+        message: { type: string }
+        data: { }
+paths:
+  /user/login/:
+    post:
+      summary: 登录并获取 Token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string }
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /user/register/:
+    post:
+      summary: 注册新用户
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password, password_confirm]
+              properties:
+                username: { type: string }
+                password: { type: string }
+                password_confirm: { type: string }
+                email: { type: string }
+                status: { type: integer, enum: [0,1] }
+                usci: { type: string }
+                business_license: { type: string }
+      responses:
+        '201':
+          description: 注册成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /user/info/:
+    get:
+      summary: 获取当前用户信息
+      security: [ { bearerAuth: [] } ]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+        '401':
+          description: 未认证
+  /user/update/:
+    put:
+      summary: 更新当前用户信息
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string }
+                status: { type: integer, enum: [0,1] }
+                usci: { type: string }
+                business_license: { type: string }
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /user/change-password/:
+    post:
+      summary: 修改密码
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [old_password, new_password, new_password_confirm]
+              properties:
+                old_password: { type: string }
+                new_password: { type: string }
+                new_password_confirm: { type: string }
+      responses:
+        '200':
+          description: 修改成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /users/:
+    get:
+      summary: 获取用户列表
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: integer
+            enum: [0,1]
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /users/{user_id}/:
+    get:
+      summary: 按ID获取用户
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /users/{user_id}/status/:
+    put:
+      summary: 更新用户状态
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: integer, enum: [0,1] }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'
+  /users/{user_id}/delete/:
+    delete:
+      summary: 软删除用户
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiResponse'

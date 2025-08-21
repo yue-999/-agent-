@@ -1,0 +1,271 @@
+from django.shortcuts import render
+from django.http import JsonResponse, HttpResponse
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods, require_POST
+from rest_framework import status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework.response import Response
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from index.service.userService import UserService
+from index.mapper.user import UserMapper
+from index.pojo.serializers import (
+    UserSerializer, UserCreateSerializer, UserUpdateSerializer, 
+    UserPasswordChangeSerializer
+)
+import json
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def login(request):
+    """用户登录"""
+    try:
+        username = request.data.get('username')
+        password = request.data.get('password')
+        
+        if not username or not password:
+            return Response({
+                "code": 400,
+                "message": "用户名和密码不能为空"
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        user_service = UserService(UserMapper())
+        user = user_service.login(username, password)
+        
+        if user:
+            # 生成JWT token
+            refresh = RefreshToken.for_user(user)
+            return Response({
+                "code": 200,
+                "message": "登录成功",
+                "data": {
+                    "user": UserSerializer(user).data,
+                    "access_token": str(refresh.access_token),
+                    "refresh_token": str(refresh)
+                }
+            }, status=status.HTTP_200_OK)
+        else:
+            return Response({
+                "code": 401,
+                "message": "用户名或密码错误"
+            }, status=status.HTTP_401_UNAUTHORIZED)
+            
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def register(request):
+    """用户注册"""
+    try:
+        serializer = UserCreateSerializer(data=request.data)
+        if serializer.is_valid():
+            user_service = UserService(UserMapper())
+            user = user_service.create_user(serializer.validated_data)
+            
+            return Response({
+                "code": 200,
+                "message": "注册成功",
+                "data": UserSerializer(user).data
+            }, status=status.HTTP_201_CREATED)
+        else:
+            return Response({
+                "code": 400,
+                "message": "数据验证失败",
+                "errors": serializer.errors
+            }, status=status.HTTP_400_BAD_REQUEST)
+            
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_user_info(request):
+    """获取当前用户信息"""
+    try:
+        user = request.user
+        return Response({
+            "code": 200,
+            "message": "获取成功",
+            "data": UserSerializer(user).data
+        }, status=status.HTTP_200_OK)
+        
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['PUT'])
+@permission_classes([IsAuthenticated])
+def update_user_info(request):
+    """更新用户信息"""
+    try:
+        user = request.user
+        serializer = UserUpdateSerializer(user, data=request.data, partial=True)
+        
+        if serializer.is_valid():
+            user_service = UserService(UserMapper())
+            updated_user = user_service.update_user(user.id, serializer.validated_data)
+            
+            return Response({
+                "code": 200,
+                "message": "更新成功",
+                "data": UserSerializer(updated_user).data
+            }, status=status.HTTP_200_OK)
+        else:
+            return Response({
+                "code": 400,
+                "message": "数据验证失败",
+                "errors": serializer.errors
+            }, status=status.HTTP_400_BAD_REQUEST)
+            
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def change_password(request):
+    """修改密码"""
+    try:
+        user = request.user
+        serializer = UserPasswordChangeSerializer(data=request.data)
+        
+        if serializer.is_valid():
+            user_service = UserService(UserMapper())
+            user_service.change_password(
+                user.id,
+                serializer.validated_data['old_password'],
+                serializer.validated_data['new_password']
+            )
+            
+            return Response({
+                "code": 200,
+                "message": "密码修改成功"
+            }, status=status.HTTP_200_OK)
+        else:
+            return Response({
+                "code": 400,
+                "message": "数据验证失败",
+                "errors": serializer.errors
+            }, status=status.HTTP_400_BAD_REQUEST)
+            
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_all_users(request):
+    """获取所有用户列表（管理员功能）"""
+    try:
+        status_filter = request.query_params.get('status')
+        user_service = UserService(UserMapper())
+        users = user_service.get_all_users(status=status_filter)
+        
+        return Response({
+            "code": 200,
+            "message": "获取成功",
+            "data": UserSerializer(users, many=True).data
+        }, status=status.HTTP_200_OK)
+        
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_user_by_id(request, user_id):
+    """根据ID获取用户信息"""
+    try:
+        user_service = UserService(UserMapper())
+        user = user_service.get_user_by_id(user_id)
+        
+        if user:
+            return Response({
+                "code": 200,
+                "message": "获取成功",
+                "data": UserSerializer(user).data
+            }, status=status.HTTP_200_OK)
+        else:
+            return Response({
+                "code": 404,
+                "message": "用户不存在"
+            }, status=status.HTTP_404_NOT_FOUND)
+            
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['PUT'])
+@permission_classes([IsAuthenticated])
+def update_user_status(request, user_id):
+    """更新用户状态（管理员功能）"""
+    try:
+        status_value = request.data.get('status')
+        if status_value not in [0, 1]:
+            return Response({
+                "code": 400,
+                "message": "状态值无效，只能是0或1"
+            }, status=status.HTTP_400_BAD_REQUEST)
+        
+        user_service = UserService(UserMapper())
+        user = user_service.update_user_status(user_id, status_value)
+        
+        return Response({
+            "code": 200,
+            "message": "状态更新成功",
+            "data": UserSerializer(user).data
+        }, status=status.HTTP_200_OK)
+        
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
+def delete_user(request, user_id):
+    """删除用户（软删除）"""
+    try:
+        user_service = UserService(UserMapper())
+        user = user_service.delete_user(user_id)
+        
+        return Response({
+            "code": 200,
+            "message": "用户删除成功",
+            "data": UserSerializer(user).data
+        }, status=status.HTTP_200_OK)
+        
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": str(e)
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
