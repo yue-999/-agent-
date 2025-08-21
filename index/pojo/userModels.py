@@ -73,3 +73,22 @@ class CustomUser(models.Model):
 
     def get_username(self):
         return self.username
+
+    # Django认证系统要求的属性
+    USERNAME_FIELD = 'username'  # 用户名字段
+    REQUIRED_FIELDS = []  # 创建超级用户时需要的字段（USERNAME_FIELD不能包含在内）
+    
+    @property
+    def is_staff(self):
+        """是否为员工"""
+        return self.status == 1
+    
+    @property
+    def is_superuser(self):
+        """是否为超级用户"""
+        return self.status == 1
+    
+    @property
+    def is_active(self):
+        """用户是否激活 - JWT认证需要"""
+        return self.status == 1

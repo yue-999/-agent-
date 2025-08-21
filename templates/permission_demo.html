@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>权限控制系统演示</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Microsoft YaHei', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 15px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.1);
+            overflow: hidden;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+
+        .header h1 {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+        }
+
+        .header p {
+            font-size: 1.2em;
+            opacity: 0.9;
+        }
+
+        .content {
+            padding: 30px;
+        }
+
+        .login-section {
+            background: #f8f9fa;
+            padding: 25px;
+            border-radius: 10px;
+            margin-bottom: 30px;
+            border: 2px solid #e9ecef;
+        }
+
+        .login-form {
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+        }
+
+        .form-group label {
+            font-weight: bold;
+            color: #495057;
+        }
+
+        .form-group input {
+            padding: 10px 15px;
+            border: 2px solid #dee2e6;
+            border-radius: 8px;
+            font-size: 16px;
+            transition: border-color 0.3s;
+        }
+
+        .form-group input:focus {
+            outline: none;
+            border-color: #4facfe;
+        }
+
+        .btn {
+            padding: 12px 25px;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.3s;
+            text-decoration: none;
+            display: inline-block;
+            text-align: center;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            color: white;
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(79, 172, 254, 0.3);
+        }
+
+        .btn-success {
+            background: linear-gradient(135deg, #43e97b 0%, #38f9d7 100%);
+            color: white;
+        }
+
+        .btn-danger {
+            background: linear-gradient(135deg, #fa709a 0%, #fee140 100%);
+            color: white;
+        }
+
+        .btn-warning {
+            background: linear-gradient(135deg, #ffecd2 0%, #fcb69f 100%);
+            color: #333;
+        }
+
+        .user-info {
+            background: #e3f2fd;
+            padding: 20px;
+            border-radius: 10px;
+            margin-bottom: 30px;
+            border-left: 5px solid #2196f3;
+        }
+
+        .user-info h3 {
+            color: #1976d2;
+            margin-bottom: 15px;
+        }
+
+        .user-details {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+        }
+
+        .detail-item {
+            background: white;
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid #bbdefb;
+        }
+
+        .detail-item strong {
+            color: #1976d2;
+        }
+
+        .permissions-section {
+            margin-bottom: 30px;
+        }
+
+        .permissions-section h3 {
+            color: #333;
+            margin-bottom: 20px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid #e0e0e0;
+        }
+
+        .permission-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+        }
+
+        .permission-card {
+            background: white;
+            border: 2px solid #e0e0e0;
+            border-radius: 10px;
+            padding: 20px;
+            transition: all 0.3s;
+        }
+
+        .permission-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 15px 30px rgba(0,0,0,0.1);
+        }
+
+        .permission-card.allowed {
+            border-color: #4caf50;
+            background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%);
+        }
+
+        .permission-card.denied {
+            border-color: #f44336;
+            background: linear-gradient(135deg, #fff5f5 0%, #fef2f2 100%);
+            opacity: 0.6;
+        }
+
+        .permission-card h4 {
+            margin-bottom: 10px;
+            color: #333;
+        }
+
+        .permission-card p {
+            color: #666;
+            margin-bottom: 15px;
+        }
+
+        .permission-status {
+            display: inline-block;
+            padding: 5px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+
+        .status-allowed {
+            background: #4caf50;
+            color: white;
+        }
+
+        .status-denied {
+            background: #f44336;
+            color: white;
+        }
+
+        .actions-section {
+            background: #f8f9fa;
+            padding: 25px;
+            border-radius: 10px;
+            border: 2px solid #e9ecef;
+        }
+
+        .actions-section h3 {
+            color: #333;
+            margin-bottom: 20px;
+        }
+
+        .action-buttons {
+            display: flex;
+            gap: 15px;
+            flex-wrap: wrap;
+        }
+
+        .hidden {
+            display: none !important;
+        }
+
+        .loading {
+            opacity: 0.6;
+            pointer-events: none;
+        }
+
+        .error-message {
+            background: #ffebee;
+            color: #c62828;
+            padding: 15px;
+            border-radius: 8px;
+            margin: 15px 0;
+            border-left: 5px solid #f44336;
+        }
+
+        .success-message {
+            background: #e8f5e8;
+            color: #2e7d32;
+            padding: 15px;
+            border-radius: 8px;
+            margin: 15px 0;
+            border-left: 5px solid #4caf50;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔐 权限控制系统演示</h1>
+            <p>体验基于角色的权限控制功能</p>
+        </div>
+
+        <div class="content">
+            <!-- 登录区域 -->
+            <div class="login-section" id="loginSection">
+                <h3>🔑 用户登录</h3>
+                <div class="login-form">
+                    <div class="form-group">
+                        <label for="username">用户名:</label>
+                        <input type="text" id="username" placeholder="输入用户名" value="admin">
+                    </div>
+                    <div class="form-group">
+                        <label for="password">密码:</label>
+                        <input type="password" id="password" placeholder="输入密码" value="admin123">
+                    </div>
+                    <button class="btn btn-primary" onclick="login()">登录</button>
+                </div>
+                <div id="loginMessage"></div>
+            </div>
+
+            <!-- 用户信息区域 -->
+            <div class="user-info hidden" id="userInfo">
+                <h3>👤 用户信息</h3>
+                <div class="user-details">
+                    <div class="detail-item">
+                        <strong>用户名:</strong> <span id="displayUsername">-</span>
+                    </div>
+                    <div class="detail-item">
+                        <strong>用户ID:</strong> <span id="displayUserId">-</span>
+                    </div>
+                    <div class="detail-item">
+                        <strong>角色:</strong> <span id="displayRoles">-</span>
+                    </div>
+                    <div class="detail-item">
+                        <strong>权限数量:</strong> <span id="displayPermissionCount">-</span>
+                    </div>
+                </div>
+                <button class="btn btn-warning" onclick="logout()" style="margin-top: 15px;">退出登录</button>
+            </div>
+
+            <!-- 权限展示区域 -->
+            <div class="permissions-section hidden" id="permissionsSection">
+                <h3>🔒 权限控制演示</h3>
+                <div class="permission-grid" id="permissionGrid">
+                    <!-- 权限卡片将通过JavaScript动态生成 -->
+                </div>
+
+            </div>
+
+            <!-- 功能操作区域 -->
+            <div class="actions-section hidden" id="actionsSection">
+                <h3>⚡ 功能操作</h3>
+                <div class="action-buttons">
+                    <button class="btn btn-success" onclick="performAction('查看个人信息')" data-permission="查看个人信息">
+                        查看个人信息
+                    </button>
+                    <button class="btn btn-success" onclick="performAction('更新个人信息')" data-permission="更新个人信息">
+                        更新个人信息
+                    </button>
+                    <button class="btn btn-success" onclick="performAction('修改密码')" data-permission="修改密码">
+                        修改密码
+                    </button>
+                    <button class="btn btn-warning" onclick="performAction('查看所有用户')" data-permission="查看所有用户">
+                        查看所有用户
+                    </button>
+                    <button class="btn btn-warning" onclick="performAction('查看指定用户')" data-permission="查看指定用户">
+                        查看指定用户
+                    </button>
+                    <button class="btn btn-warning" onclick="performAction('更新用户状态')" data-permission="更新用户状态">
+                        更新用户状态
+                    </button>
+                    <button class="btn btn-danger" onclick="performAction('删除用户')" data-permission="删除用户">
+                        删除用户
+                    </button>
+                    <button class="btn btn-primary" onclick="performAction('系统配置管理')" data-permission="系统配置管理">
+                        系统配置管理
+                    </button>
+                    <button onclick="testMyRoute()" data-permission="查看所有用户">测试我的路由</button>
+
+                </div>
+                <div id="actionMessage"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let currentUser = null;
+        let userPermissions = [];
+        let userRoles = [];
+
+        // 登录函数
+        async function login() {
+            const username = document.getElementById('username').value;
+            const password = document.getElementById('password').value;
+            const loginMessage = document.getElementById('loginMessage');
+
+            if (!username || !password) {
+                showMessage(loginMessage, '请输入用户名和密码', 'error');
+                return;
+            }
+
+            try {
+                const response = await fetch('/user/login/', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({ username, password })
+                });
+
+                const data = await response.json();
+
+                if (data.code === 200) {
+                    currentUser = data.data.user;
+                    localStorage.setItem('access_token', data.data.access_token);
+                    showMessage(loginMessage, '登录成功！', 'success');
+                    
+                    // 获取用户权限
+                    await getUserPermissions();
+                    
+                    // 显示用户信息
+                    showUserInfo();
+                    
+                    // 隐藏登录区域
+                    document.getElementById('loginSection').classList.add('hidden');
+                } else {
+                    showMessage(loginMessage, data.message || '登录失败', 'error');
+                }
+            } catch (error) {
+                showMessage(loginMessage, '网络错误，请检查服务器连接', 'error');
+            }
+        }
+
+        // 获取用户权限
+        async function getUserPermissions() {
+            try {
+                const token = localStorage.getItem('access_token');
+                const response = await fetch('/permissions/current-user/', {
+                    headers: {
+                        'Authorization': `Bearer ${token}`
+                    }
+                });
+
+                const data = await response.json();
+                if (data.code === 200) {
+                    userPermissions = data.data.permissions || [];
+                    userRoles = data.data.roles || [];
+                }
+            } catch (error) {
+                console.error('获取权限失败:', error);
+            }
+        }
+
+        // 显示用户信息
+        function showUserInfo() {
+            document.getElementById('displayUsername').textContent = currentUser.username;
+            document.getElementById('displayUserId').textContent = currentUser.id;
+            document.getElementById('displayRoles').textContent = getRoleNames(userRoles).join(', ');
+            document.getElementById('displayPermissionCount').textContent = userPermissions.length;
+
+            document.getElementById('userInfo').classList.remove('hidden');
+            document.getElementById('permissionsSection').classList.remove('hidden');
+            document.getElementById('actionsSection').classList.remove('hidden');
+
+            // 生成权限展示卡片
+            generatePermissionCards();
+            
+            // 更新按钮权限状态
+            updateButtonPermissions();
+        }
+                // 添加测试函数
+async function testMyRoute() {
+    const actionMessage = document.getElementById('actionMessage');
+
+    try {
+        const token = localStorage.getItem('access_token');
+        const response = await fetch('/test/mytest/', {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
+
+        const data = await response.json();
+        if (data.code === 200) {
+            showMessage(actionMessage, `测试路由成功！响应：${JSON.stringify(data)}`, 'success');
+        } else {
+            showMessage(actionMessage, `测试失败：${data.message}`, 'error');
+        }
+    } catch (error) {
+        showMessage(actionMessage, `测试路由时发生错误：${error.message}`, 'error');
+    }
+}
+        // 生成权限展示卡片
+        function generatePermissionCards() {
+            const permissionGrid = document.getElementById('permissionGrid');
+            const allPermissions = [
+                { name: '查看个人信息', description: '允许用户查看自己的个人信息', required: true },
+                { name: '更新个人信息', description: '允许用户更新自己的个人信息', required: true },
+                { name: '修改密码', description: '允许用户修改自己的密码', required: true },
+                { name: '查看所有用户', description: '允许用户查看系统中所有用户列表', required: false },
+                { name: '查看指定用户', description: '允许用户查看指定用户的详细信息', required: false },
+                { name: '更新用户状态', description: '允许用户启用或禁用其他用户账号', required: false },
+                { name: '删除用户', description: '允许用户删除其他用户账号', required: false },
+                { name: '系统配置管理', description: '允许用户管理系统配置参数', required: false }
+            ];
+
+            permissionGrid.innerHTML = '';
+
+            allPermissions.forEach(permission => {
+                const hasPermission = userPermissions.includes(permission.name);
+                const card = document.createElement('div');
+                card.className = `permission-card ${hasPermission ? 'allowed' : 'denied'}`;
+                
+                card.innerHTML = `
+                    <h4>${permission.name}</h4>
+                    <p>${permission.description}</p>
+                    <span class="permission-status ${hasPermission ? 'status-allowed' : 'status-denied'}">
+                        ${hasPermission ? '已授权' : '未授权'}
+                    </span>
+                `;
+
+                permissionGrid.appendChild(card);
+            });
+        }
+
+        // 更新按钮权限状态
+        function updateButtonPermissions() {
+            const buttons = document.querySelectorAll('.action-buttons button');
+            buttons.forEach(button => {
+                const permission = button.getAttribute('data-permission');
+                if (permission && !userPermissions.includes(permission)) {
+                    button.classList.add('hidden');
+                }
+            });
+        }
+
+        // 测试路由函数
+        async function testMyRoute() {
+            const actionMessage = document.getElementById('actionMessage');
+            
+            try {
+                const token = localStorage.getItem('access_token');
+                const response = await fetch('/test/mytest/', {
+                    headers: { 'Authorization': `Bearer ${token}` }
+                });
+
+                const data = await response.json();
+                if (data.code === 200) {
+                    showMessage(actionMessage, `✅ 测试路由成功！响应：${data.message}`, 'success');
+                } else {
+                    showMessage(actionMessage, `❌ 测试失败：${data.message}`, 'error');
+                }
+            } catch (error) {
+                showMessage(actionMessage, `❌ 测试路由时发生错误：${error.message}`, 'error');
+            }
+        }
+
+        // 执行功能操作
+        async function performAction(actionName) {
+            const actionMessage = document.getElementById('actionMessage');
+            
+            if (!userPermissions.includes(actionName)) {
+                showMessage(actionMessage, `权限不足：您没有执行"${actionName}"的权限`, 'error');
+                return;
+            }
+
+            try {
+                const token = localStorage.getItem('access_token');
+                let response;
+
+                switch (actionName) {
+                    case '查看个人信息':
+                        response = await fetch('/user/info/', {
+                            headers: { 'Authorization': `Bearer ${token}` }
+                        });
+                        break;
+                    case '查看所有用户':
+                        response = await fetch('/users/', {
+                            headers: { 'Authorization': `Bearer ${token}` }
+                        });
+                        break;
+                    default:
+                        // 模拟其他操作
+                        showMessage(actionMessage, `模拟执行：${actionName} 操作成功！`, 'success');
+                        return;
+                }
+
+                const data = await response.json();
+                if (data.code === 200) {
+                    showMessage(actionMessage, `${actionName} 操作成功！`, 'success');
+                } else {
+                    showMessage(actionMessage, data.message || '操作失败', 'error');
+                }
+            } catch (error) {
+                showMessage(actionMessage, `执行 ${actionName} 时发生错误`, 'error');
+            }
+        }
+
+        // 退出登录
+        function logout() {
+            currentUser = null;
+            userPermissions = [];
+            userRoles = [];
+            localStorage.removeItem('access_token');
+            
+            // 隐藏用户相关区域
+            document.getElementById('userInfo').classList.add('hidden');
+            document.getElementById('permissionsSection').classList.add('hidden');
+            document.getElementById('actionsSection').classList.add('hidden');
+            
+            // 显示登录区域
+            document.getElementById('loginSection').classList.remove('hidden');
+            
+            // 清空消息
+            document.getElementById('loginMessage').innerHTML = '';
+            document.getElementById('actionMessage').innerHTML = '';
+        }
+
+        // 获取角色名称
+        function getRoleNames(roleIds) {
+            const roleNames = {
+                1: '超级管理员',
+                2: '系统管理员',
+                3: '用户管理员',
+                4: '普通用户',
+                5: '访客用户'
+            };
+            return roleIds.map(id => roleNames[id] || `角色${id}`);
+        }
+
+        // 显示消息
+        function showMessage(element, message, type) {
+            element.innerHTML = `<div class="${type === 'error' ? 'error-message' : 'success-message'}">${message}</div>`;
+            setTimeout(() => {
+                element.innerHTML = '';
+            }, 5000);
+        }
+
+        // 页面加载时检查是否已登录
+        window.addEventListener('load', () => {
+            const token = localStorage.getItem('access_token');
+            if (token) {
+                // 尝试获取用户信息
+                getUserPermissions().then(() => {
+                    if (userPermissions.length > 0) {
+                        showUserInfo();
+                        document.getElementById('loginSection').classList.add('hidden');
+                    }
+                });
+            }
+        });
+    </script>
+</body>
+</html>

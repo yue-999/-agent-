@@ -1,3 +1,5 @@
+from itertools import product
+
 from django.shortcuts import render
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
@@ -14,6 +16,7 @@ from index.pojo.serializers import (
     UserSerializer, UserCreateSerializer, UserUpdateSerializer, 
     UserPasswordChangeSerializer
 )
+from index.decorators.permission_decorators import require_permission, require_role
 import json
 
 
@@ -90,6 +93,7 @@ def register(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+@require_permission('查看个人信息')  # 需要查看个人信息权限
 def get_user_info(request):
     """获取当前用户信息"""
     try:
@@ -109,6 +113,7 @@ def get_user_info(request):
 
 @api_view(['PUT'])
 @permission_classes([IsAuthenticated])
+@require_permission('更新个人信息')  # 需要更新个人信息权限
 def update_user_info(request):
     """更新用户信息"""
     try:
@@ -140,6 +145,7 @@ def update_user_info(request):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
+@require_permission('修改密码')  # 需要修改密码权限
 def change_password(request):
     """修改密码"""
     try:
@@ -174,6 +180,7 @@ def change_password(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+@require_permission('查看所有用户')  # 需要查看所有用户权限
 def get_all_users(request):
     """获取所有用户列表（管理员功能）"""
     try:
@@ -196,6 +203,7 @@ def get_all_users(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
+@require_permission('查看指定用户')  # 需要查看指定用户权限
 def get_user_by_id(request, user_id):
     """根据ID获取用户信息"""
     try:
@@ -223,6 +231,7 @@ def get_user_by_id(request, user_id):
 
 @api_view(['PUT'])
 @permission_classes([IsAuthenticated])
+@require_permission('更新用户状态')  # 需要更新用户状态权限
 def update_user_status(request, user_id):
     """更新用户状态（管理员功能）"""
     try:
@@ -251,6 +260,7 @@ def update_user_status(request, user_id):
 
 @api_view(['DELETE'])
 @permission_classes([IsAuthenticated])
+@require_role('admin')  # 只有管理员角色才能删除用户
 def delete_user(request, user_id):
     """删除用户（软删除）"""
     try:
@@ -269,3 +279,13 @@ def delete_user(request, user_id):
             "message": str(e)
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+@require_role('admin')
+def test(request):
+    # 你的业务逻辑
+    return JsonResponse({
+        "code": 200,
+        "message":"测试测试"
+    })
