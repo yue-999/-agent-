@@ -1,3 +1,5 @@
+import time
+
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
@@ -353,7 +355,8 @@ def advanced_contract_analysis_stream(request):
                     advanced_result = run_contract_pipeline(
                         file_path,
                         analysis_type='advanced',
-                        skip_suggestions=True
+                        skip_suggestions=True,
+                        disable_merge= (str(request.GET.get('merge') or '').lower() in ('off','0','false','no'))
                     )
                     # 调试：报告高级结果风险数量
                     try:
@@ -379,29 +382,28 @@ def advanced_contract_analysis_stream(request):
                     'data': formatted
                 }, ensure_ascii=False)
 
-                yield sse_event('message', '分析完成，正在返回结果...')
-                # 如结果过大，进行分片发送，避免代理/客户端断开
+                yield sse_event('message', '分析完成，准备输出结果...')
+                # 为避免部分客户端在收到 result 后主动结束连接：
+                # 这里改为预览事件 preview，最终 result 将在建议生成完成后统一发送
                 if len(final_payload) > 8000:
-                        yield sse_event('message', '分析结果较大，正在分批发送...')
+                        yield sse_event('message', '分析结果较大，正在分批发送预览...')
                         chunk_size = 4000
                         for i in range(0, len(final_payload), chunk_size):
                             chunk = final_payload[i:i + chunk_size]
                             if i == 0:
-                                yield sse_event('result', chunk)
+                                yield sse_event('preview', chunk)
                             else:
-                                yield sse_event('result_continue', chunk)
-                        # 分片发送结束标记
-                                yield sse_event('result_end', 'true')
+                                yield sse_event('preview_continue', chunk)
                 else:
-                        yield sse_event('result', final_payload)
-                        yield sse_event('result_end', 'true')
+                        yield sse_event('preview', final_payload)
 
                 # 逐条流式推送建议，并在最后推送带建议的最终结果
                 if True:
                     try:
                         yield sse_event('message', '开始逐条生成建议...')
-                        client = LLMClient(log_prompts=False, max_tokens=768, timeout=90, prefer_http=True)
+                        client = LLMClient(log_prompts=False, max_tokens=768, timeout=120, prefer_http=True)
                         risks_list = list(formatted.get('risks', []))
+                        suggestion_sent_idx = set()
                         for idx, item in enumerate(risks_list):
                             risk_desc = item.get('desc') or ''
                             risk_text = item.get('text') or ''
@@ -409,14 +411,46 @@ def advanced_contract_analysis_stream(request):
                                 system_contract_analysis(),
                                 llm_suggestion_for_one_risk_prompt(risk_desc, risk_text, combined_text)
                             )
-                            resp = client.chat(messages)
-                            suggestion = resp.get('content') if resp.get('success') else ''
+                            suggestion = ''
+                            # 重试最多2次
+                            for attempt in range(2):
+                                try:
+                                    resp = client.chat(messages)
+                                    if resp.get('success'):
+                                        suggestion = (resp.get('content') or '').strip()
+                                except Exception:
+                                    suggestion = ''
+                                if suggestion:
+                                    break
+                                time.sleep(0.3)
+
+                            if not suggestion:
+                                suggestion = (
+                                    f"修改方向：依据风险'{(risk_desc or '')[:20]}'补充量化标准/权责/期限。\n"
+                                    f"示例条款：围绕‘{(risk_text or '相关条款')[:12]}’明确参数、流程与责任分担。\n"
+                                    f"控制点：设置验收与违约联动、复核/通知流程。"
+                                )
+
                             item['suggestion'] = suggestion
-                            # 即时推送该条建议
                             incremental = json.dumps({'index': idx, 'suggestion': suggestion}, ensure_ascii=False)
                             yield sse_event('suggestion', incremental)
+                            try:
+                                suggestion_sent_idx.add(idx)
+                            except Exception:
+                                pass
 
-                        # 推送带建议的最终结果
+                        # 推送带建议的最终结果（确保每条都有建议）
+                        for i, it in enumerate(risks_list):
+                            if not it.get('suggestion'):
+                                it['suggestion'] = '修改方向：细化权责与量化指标；示例条款：明确参数/流程；控制点：设验收与违约联动。'
+                            # 如该index未推送过suggestion事件，则补发一次，保证前端计数一致
+                            if i not in suggestion_sent_idx:
+                                try:
+                                    incremental = json.dumps({'index': i, 'suggestion': it['suggestion']}, ensure_ascii=False)
+                                    yield sse_event('suggestion', incremental)
+                                    suggestion_sent_idx.add(i)
+                                except Exception:
+                                    pass
                         final_with_sugg = json.dumps({
                             'code': 200,
                             'message': '高级合同分析完成',

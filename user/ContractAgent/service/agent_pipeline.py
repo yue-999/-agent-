@@ -21,6 +21,7 @@ class ContractState(TypedDict, total=False):
     file_path: str
     analysis_type: str
     skip_suggestions: bool
+    disable_merge: bool
     pages: List[Dict[str, Any]]
     risks_raw: List[Dict[str, Any]]
     summary: Dict[str, Any]
@@ -102,7 +103,7 @@ def node_llm(state: ContractState) -> ContractState:
     combined_text = "\n\n".join([p.get('text', '') for p in pages])
     combined_text = combined_text[:8000]
 
-    client = LLMClient(log_prompts=False, max_tokens=1536, timeout=60, prefer_http=True)
+    client = LLMClient(log_prompts=False, max_tokens=1536, timeout=60, prefer_http=True, temperature=0)
     user_prompt = llm_risks_json_prompt(combined_text)
     messages = build_chat_messages(system_contract_analysis(), user_prompt)
     resp = client.chat(messages)
@@ -223,6 +224,9 @@ def node_format(state: ContractState) -> ContractState:
         return 3 if lv == 'high' else 2 if lv == 'medium' else 1
 
     def is_overlap_or_similar(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        # 仅在同一风险描述下进行合并，避免不同语义被误并
+        if (a.get('desc') or '') != (b.get('desc') or ''):
+            return False
         if a.get('page') != b.get('page'):
             return False
         a_start, a_end = int(a.get('start') or -1), int(a.get('end') or -1)
@@ -232,8 +236,8 @@ def node_format(state: ContractState) -> ContractState:
             overlap = max(0, min(a_end, b_end) - max(a_start, b_start))
             a_len = max(1, a_end - a_start)
             b_len = max(1, b_end - b_start)
-            # 任一方 60% 以上被覆盖视为重复
-            if overlap / a_len >= 0.6 or overlap / b_len >= 0.6:
+            # 任一方 90% 以上被覆盖才视为重复（更保守，保留更多命中）
+            if overlap / a_len >= 0.9 or overlap / b_len >= 0.9:
                 return True
         # 文本包含关系/高度相似
         ta = (a.get('text') or '').strip()
@@ -245,26 +249,27 @@ def node_format(state: ContractState) -> ContractState:
             set_b = set(tb)
             if set_a and set_b:
                 jacc = len(set_a & set_b) / len(set_a | set_b)
-                if jacc >= 0.8:
+                if jacc >= 0.95:
                     return True
         return False
 
-    merged: List[Dict[str, Any]] = []
-    for r in sorted(unique_risks, key=lambda x: (int(x.get('page') or 0), int(x.get('start') or 0))):
-        merged_into_existing = False
-        for i, kept in enumerate(merged):
-            if is_overlap_or_similar(kept, r):
-                # 选择优先级高/文本更长的作为代表
-                kept_score = (risk_priority(kept.get('level')), len((kept.get('text') or '')))
-                r_score = (risk_priority(r.get('level')), len((r.get('text') or '')))
-                if r_score > kept_score:
-                    merged[i] = r
-                merged_into_existing = True
-                break
-        if not merged_into_existing:
-            merged.append(r)
+    if not state.get('disable_merge'):
+        merged: List[Dict[str, Any]] = []
+        for r in sorted(unique_risks, key=lambda x: (int(x.get('page') or 0), int(x.get('start') or 0))):
+            merged_into_existing = False
+            for i, kept in enumerate(merged):
+                if is_overlap_or_similar(kept, r):
+                    # 选择优先级高/文本更长的作为代表
+                    kept_score = (risk_priority(kept.get('level')), len((kept.get('text') or '')))
+                    r_score = (risk_priority(r.get('level')), len((r.get('text') or '')))
+                    if r_score > kept_score:
+                        merged[i] = r
+                    merged_into_existing = True
+                    break
+            if not merged_into_existing:
+                merged.append(r)
 
-    unique_risks = merged
+        unique_risks = merged
 
     # 按风险等级排序：high > medium > low
     def risk_level_score(risk):
@@ -310,7 +315,7 @@ def node_format(state: ContractState) -> ContractState:
             risks_json = json.dumps({'risks': formatted}, ensure_ascii=False)
 
             # 逐条建议（JSON 对齐）
-            client = LLMClient(log_prompts=False, max_tokens=1024, timeout=60, prefer_http=True)
+            client = LLMClient(log_prompts=False, max_tokens=1024, timeout=60, prefer_http=True, temperature=0)
             messages = build_chat_messages(
                 system_contract_analysis(),
                 llm_suggestion_per_risk_json_prompt(risks_json, combined_text)
@@ -344,7 +349,7 @@ def node_format(state: ContractState) -> ContractState:
             else:
                 # 兜底再回退：逐条调用，保证每条都有建议
                 try:
-                    per_client = LLMClient(log_prompts=False, max_tokens=768, timeout=60, prefer_http=True)
+                    per_client = LLMClient(log_prompts=False, max_tokens=768, timeout=60, prefer_http=True, temperature=0)
                     for item in formatted:
                         try:
                             risk_desc = item.get('desc') or ''
@@ -367,7 +372,7 @@ def node_format(state: ContractState) -> ContractState:
     return state
 
 
-def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None, skip_suggestions: bool = False) -> Dict[str, Any]:
+def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None, skip_suggestions: bool = False, disable_merge: bool = False) -> Dict[str, Any]:
     graph = StateGraph(ContractState)
     graph.add_node('extract_text', node_extract_text)
     graph.add_node('rule_risk', node_rule_risk)
@@ -385,6 +390,7 @@ def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None, s
         'file_path': file_path,
         'analysis_type': analysis_type or 'basic',
         'skip_suggestions': skip_suggestions,
+        'disable_merge': disable_merge,
     }
     final_state = app.invoke(init_state)
 
