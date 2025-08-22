@@ -15,7 +15,7 @@ from user.ContractAgent.service.agent_service import ContractAgent
 from user.ContractAgent.tools.pdf_ocr_tool import ContractRiskAnalyzer
 from user.ContractAgent.service.agent_pipeline import run_contract_pipeline
 from user.ContractAgent.tools.llm_client import LLMClient, build_chat_messages
-from user.ContractAgent.tools.prompts import system_contract_analysis, llm_suggestion_prompt
+from user.ContractAgent.tools.prompts import system_contract_analysis, llm_suggestion_prompt, llm_suggestion_for_one_risk_prompt
 
 
 def _normalize_level(level: str) -> str:
@@ -129,6 +129,7 @@ def advanced_contract_analysis(request):
     高级合同分析接口（使用AI模型）
     需要权限：合同分析 + 管理员角色
     """
+    file_path = None
     try:
         # 获取上传的PDF文件
         pdf_file = request.FILES.get('contract_file')
@@ -148,33 +149,52 @@ def advanced_contract_analysis(request):
             for chunk in pdf_file.chunks():
                 destination.write(chunk)
         
-        # 使用ContractAgent进行高级分析
-        contract_data = {
-            'file_path': file_path,
-            'user_id': request.user.id,
-            'analysis_type': 'advanced'
-        }
-        
-        agent = ContractAgent(contract_data)
-        result = agent.contract_analysze()
-        
-        # 清理临时文件
+        # 使用优化的分析流程
         try:
-            os.remove(file_path)
-        except:
-            pass
-        
-        return Response({
-            "code": 200,
-            "message": "高级合同分析完成",
-            "data": _format_risks(result)
-        }, status=status.HTTP_200_OK)
+            # 第一步：基础规则分析
+            analyzer = ContractRiskAnalyzer()
+            basic_result = analyzer.analyze_contract_pdf(file_path)
+            
+            if not basic_result['success']:
+                return Response({
+                    "code": 500,
+                    "message": f"基础分析失败: {basic_result.get('error', '未知错误')}"
+                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            
+            # 第二步：尝试高级分析（如果失败则回退到基础分析）
+            try:
+                result = run_contract_pipeline(file_path, analysis_type='advanced')
+                formatted_result = _format_risks(result)
+                message = "高级合同分析完成"
+            except Exception as e:
+                # 回退到基础分析
+                formatted_result = _format_risks(basic_result)
+                message = f"高级分析失败，使用基础分析结果: {str(e)}"
+            
+            return Response({
+                "code": 200,
+                "message": message,
+                "data": formatted_result
+            }, status=status.HTTP_200_OK)
+            
+        except Exception as e:
+            return Response({
+                "code": 500,
+                "message": f"分析过程出错: {str(e)}"
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
         
     except Exception as e:
         return Response({
             "code": 500,
             "message": f"服务器错误: {str(e)}"
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    finally:
+        # 清理临时文件
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except:
+                pass
 
 
 @api_view(['GET'])
@@ -261,6 +281,7 @@ def advanced_contract_analysis_stream(request):
     - event: message -> 大模型思考/分析过程的文本流
     - event: result -> 最终结果JSON（与高级分析一致 data 格式）
     """
+    file_path = None
     try:
         pdf_file = request.FILES.get('contract_file')
         if not pdf_file:
@@ -276,22 +297,6 @@ def advanced_contract_analysis_stream(request):
             for chunk in pdf_file.chunks():
                 destination.write(chunk)
 
-        analyzer = ContractRiskAnalyzer()
-        text_result = analyzer.text_extractor.extract_text(file_path)
-        pages = text_result.get('pages', []) if isinstance(text_result, dict) else []
-        combined_text = "\n\n".join([p.get('text', '') for p in pages])[:4000]
-
-        # 先用规则得到基础risks，便于提示词对齐
-        basic = analyzer.analyze_contract_pdf(file_path)
-        risks_json = json.dumps({ 'risks': basic.get('risks', []) }, ensure_ascii=False)
-
-        # 使用 LangChain 原生流，确保逐段输出（不要强制 HTTP 直连）
-        client = LLMClient(log_prompts=False, max_tokens=768, timeout=60, prefer_http=False)
-        messages = build_chat_messages(
-            system_contract_analysis(),
-            llm_suggestion_prompt(combined_text, risks_json)
-        )
-
         def sse_event(event: str, data: str) -> str:
             # 按行发送，兼容SSE
             lines = data.splitlines() or ['']
@@ -301,44 +306,142 @@ def advanced_contract_analysis_stream(request):
             return ''.join(payload)
 
         def stream_generator():
+            nonlocal file_path
             try:
                 # 开始提示
-                yield sse_event('message', '开始执行大模型分析...')
-                # 读取可选 chunk_size（每N字符插入换行），默认60
+                yield sse_event('message', '开始执行合同分析...')
+                
+                # 第一步：文本提取
+                yield sse_event('message', '正在提取PDF文本内容...')
+                analyzer = ContractRiskAnalyzer()
+                text_result = analyzer.text_extractor.extract_text(file_path)
+                pages = text_result.get('pages', []) if isinstance(text_result, dict) else []
+                combined_text = "\n\n".join([p.get('text', '') for p in pages])[:4000]
+                yield sse_event('message', f'文本提取完成，共{len(pages)}页，总长度{len(combined_text)}字符')
+
+                # 第二步：规则基础分析
+                yield sse_event('message', '正在进行规则基础风险分析...')
+                basic = analyzer.analyze_contract_pdf(file_path)
+                basic_risks = basic.get('risks', [])
+                yield sse_event('message', f'规则分析完成，发现{len(basic_risks)}个风险点')
+
+                # 第三步：调用 LangGraph 高级流水线
+                yield sse_event('message', '正在进行LangGraph高级智能分析...')
                 try:
-                    chunk_size = int(request.GET.get('chunk') or request.GET.get('n') or 60)
-                    if chunk_size <= 0:
-                        chunk_size = 60
+                    # 先流式输出：风险识别阶段的思考过程
+                    try:
+                        yield sse_event('message', '开始风险识别思考流...')
+                        think_client = LLMClient(log_prompts=False, max_tokens=1024, timeout=90, prefer_http=True)
+                        think_user = (
+                            '请先用【思考】分步骤说明如何从合同文本中识别风险（关键特征、定位方法、判定标准等），'
+                            '随后会输出JSON，但本阶段仅需输出思考文本。\n\n合同文本（节选）：\n' + combined_text[:2000]
+                        )
+                        think_messages = build_chat_messages(system_contract_analysis(), think_user)
+                        for tchunk in think_client.chat_stream(think_messages):
+                            if not tchunk:
+                                continue
+                            yield sse_event('risk_think', str(tchunk))
+                        yield sse_event('message', '风险识别思考流结束')
+                    except Exception as te:
+                        yield sse_event('message', f'[提示] 风险识别思考流异常: {str(te)}，已跳过')
+
+                    # 始终开启逐条建议生成
+                    suggest_enabled = True
+                    yield sse_event('message', '将为每条风险生成建议（已默认开启）...')
+
+                    # 先不生成建议，尽快得到risks返回
+                    advanced_result = run_contract_pipeline(
+                        file_path,
+                        analysis_type='advanced',
+                        skip_suggestions=True
+                    )
+                    # 调试：报告高级结果风险数量
+                    try:
+                        yield sse_event('message', f"LangGraph高级结果风险数量: {len((advanced_result or {}).get('risks', []))}")
+                    except Exception:
+                        pass
+                    formatted = _format_risks(advanced_result)
+                    # 若高级流水线产出为空，则回退到基础分析结果，保证有risks
+                    if not formatted.get('risks'):
+                        yield sse_event('message', '[提示] 高级流水线返回为空，使用规则分析结果作为兜底')
+                        formatted = _format_risks(basic)
+                except Exception as e:
+                    yield sse_event('message', f'[警告] 高级流水线异常: {str(e)}，回退到规则分析结果')
+                    formatted = _format_risks(basic)
+                # 调试：报告最终返回风险数量
+                try:
+                    yield sse_event('message', f"最终返回风险数量: {len(formatted.get('risks', []))}")
                 except Exception:
-                    chunk_size = 60
-
-                buffer_txt = ''
-                for chunk in client.chat_stream(messages):
-                    if not chunk:
-                        continue
-                    buffer_txt += str(chunk)
-                    # 每N字符切片并追加换行，提升前端感知的流式效果
-                    while len(buffer_txt) >= chunk_size:
-                        send_piece = buffer_txt[:chunk_size]
-                        yield sse_event('message', send_piece + '\n')
-                        buffer_txt = buffer_txt[chunk_size:]
-                # 发送剩余部分
-                if buffer_txt:
-                    yield sse_event('message', buffer_txt + '\n')
-
-                # 生成最终结果（含逐条suggestion）
-                result = run_contract_pipeline(file_path, analysis_type='advanced')
+                    pass
                 final_payload = json.dumps({
                     'code': 200,
                     'message': '高级合同分析完成',
-                    'data': _format_risks(result)
+                    'data': formatted
                 }, ensure_ascii=False)
-                yield sse_event('result', final_payload)
+
+                yield sse_event('message', '分析完成，正在返回结果...')
+                # 如结果过大，进行分片发送，避免代理/客户端断开
+                if len(final_payload) > 8000:
+                        yield sse_event('message', '分析结果较大，正在分批发送...')
+                        chunk_size = 4000
+                        for i in range(0, len(final_payload), chunk_size):
+                            chunk = final_payload[i:i + chunk_size]
+                            if i == 0:
+                                yield sse_event('result', chunk)
+                            else:
+                                yield sse_event('result_continue', chunk)
+                        # 分片发送结束标记
+                                yield sse_event('result_end', 'true')
+                else:
+                        yield sse_event('result', final_payload)
+                        yield sse_event('result_end', 'true')
+
+                # 逐条流式推送建议，并在最后推送带建议的最终结果
+                if True:
+                    try:
+                        yield sse_event('message', '开始逐条生成建议...')
+                        client = LLMClient(log_prompts=False, max_tokens=768, timeout=90, prefer_http=True)
+                        risks_list = list(formatted.get('risks', []))
+                        for idx, item in enumerate(risks_list):
+                            risk_desc = item.get('desc') or ''
+                            risk_text = item.get('text') or ''
+                            messages = build_chat_messages(
+                                system_contract_analysis(),
+                                llm_suggestion_for_one_risk_prompt(risk_desc, risk_text, combined_text)
+                            )
+                            resp = client.chat(messages)
+                            suggestion = resp.get('content') if resp.get('success') else ''
+                            item['suggestion'] = suggestion
+                            # 即时推送该条建议
+                            incremental = json.dumps({'index': idx, 'suggestion': suggestion}, ensure_ascii=False)
+                            yield sse_event('suggestion', incremental)
+
+                        # 推送带建议的最终结果
+                        final_with_sugg = json.dumps({
+                            'code': 200,
+                            'message': '高级合同分析完成',
+                            'data': {'risks': risks_list}
+                        }, ensure_ascii=False)
+                        yield sse_event('result', final_with_sugg)
+                        yield sse_event('result_end', 'true')
+                    except Exception as e:
+                        yield sse_event('message', f'[警告] 生成建议时出现问题: {str(e)}')
+                    
+            except Exception as e:
+                # 发送错误信息
+                error_payload = json.dumps({
+                    'code': 500,
+                    'message': f'分析过程中出现错误: {str(e)}',
+                    'data': {'risks': []}
+                }, ensure_ascii=False)
+                yield sse_event('result', error_payload)
             finally:
-                try:
-                    os.remove(file_path)
-                except Exception:
-                    pass
+                # 清理临时文件
+                if file_path and os.path.exists(file_path):
+                    try:
+                        os.remove(file_path)
+                    except Exception:
+                        pass
 
         response = StreamingHttpResponse(stream_generator(), content_type='text/event-stream')
         response['Cache-Control'] = 'no-cache'
@@ -346,6 +449,13 @@ def advanced_contract_analysis_stream(request):
         return response
 
     except Exception as e:
+        # 清理临时文件
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except Exception:
+                pass
+                
         return Response({
             "code": 500,
             "message": f"服务器错误: {str(e)}"

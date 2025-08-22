@@ -1,4 +1,5 @@
 from typing import TypedDict, List, Dict, Any, Optional
+import logging
 
 from langgraph.graph import StateGraph, END
 
@@ -13,10 +14,13 @@ from user.ContractAgent.tools.prompts import (
 )
 import json
 
+logger = logging.getLogger(__name__)
+
 
 class ContractState(TypedDict, total=False):
     file_path: str
     analysis_type: str
+    skip_suggestions: bool
     pages: List[Dict[str, Any]]
     risks_raw: List[Dict[str, Any]]
     summary: Dict[str, Any]
@@ -66,8 +70,10 @@ def node_rule_risk(state: ContractState) -> ContractState:
         high = len([r for r in risks if _normalize_level(r.get('level')) == 'high'])
         medium = len([r for r in risks if _normalize_level(r.get('level')) == 'medium'])
         low = len([r for r in risks if _normalize_level(r.get('level')) == 'low'])
-        score = high * 30 + medium * 20 + low * 10
-        level = 'high' if score >= 80 else 'medium' if score >= 50 else 'low'
+        # 降低风险分数权重，与pdf_ocr_tool.py保持一致
+        score = high * 25 + medium * 15 + low * 8
+        # 降低风险等级阈值，包含更多中低风险项目
+        level = 'high' if score >= 60 else 'medium' if score >= 30 else 'low'
         summary = {
             'total_risks': total,
             'high_risks': high,
@@ -96,7 +102,7 @@ def node_llm(state: ContractState) -> ContractState:
     combined_text = "\n\n".join([p.get('text', '') for p in pages])
     combined_text = combined_text[:8000]
 
-    client = LLMClient(log_prompts=False, max_tokens=1024, timeout=60, prefer_http=True)
+    client = LLMClient(log_prompts=False, max_tokens=1536, timeout=60, prefer_http=True)
     user_prompt = llm_risks_json_prompt(combined_text)
     messages = build_chat_messages(system_contract_analysis(), user_prompt)
     resp = client.chat(messages)
@@ -106,12 +112,31 @@ def node_llm(state: ContractState) -> ContractState:
 
 def node_format(state: ContractState) -> ContractState:
     risks_raw = state.get('risks_raw') or []
+    
+    # 优先保留知识库规则匹配的风险
+    knowledge_base_risks = []
+    llm_risks = []
+    
+    # 分离知识库规则匹配的风险和LLM识别的风险
+    for r in risks_raw:
+        if r.get('rule_name'):  # 有规则名称说明是知识库匹配的
+            knowledge_base_risks.append(r)
+        else:
+            llm_risks.append(r)
+    
     # 合并LLM识别的JSON风险
     llm_json = state.get('llm_content')
-    llm_risks: List[Dict[str, Any]] = []
     if llm_json:
         try:
-            parsed = json.loads(llm_json)
+            # 处理可能被代码块包裹的JSON
+            content = llm_json.strip()
+            if content.startswith('```json'):
+                content = content[7:]  # 移除 ```json
+            if content.endswith('```'):
+                content = content[:-3]  # 移除 ```
+            content = content.strip()
+            
+            parsed = json.loads(content)
             if isinstance(parsed, dict) and isinstance(parsed.get('risks'), list):
                 for r in parsed['risks']:
                     desc = (r.get('desc') or '').strip()
@@ -119,11 +144,13 @@ def node_format(state: ContractState) -> ContractState:
                     level = (r.get('level') or '').strip().lower()
                     if desc and level in ('high','medium','low'):
                         llm_risks.append({'desc': desc, 'text': text, 'level': level})
-        except Exception:
+        except Exception as e:
+            logger.warning(f"LLM JSON解析失败: {e}, 原始内容: {llm_json[:200]}...")
             pass
 
     # 尝试用 LLM 的 text 片段在每页内进行定位，得到 page/start/end
     pages = state.get('pages') or []
+    located_llm_risks = []
     for lr in llm_risks:
         snippet = lr.get('text')
         located = False
@@ -132,20 +159,138 @@ def node_format(state: ContractState) -> ContractState:
                 txt = p.get('text') or ''
                 idx = txt.find(snippet)
                 if idx != -1:
-                    risks_raw.append({
-                        'page': p.get('page', 1),
-                        'start': idx,
-                        'end': idx + len(snippet),
-                        'level': lr['level'],
-                        'desc': lr['desc'],
-                        'text': snippet,
-                    })
+                    # 检查是否与知识库规则匹配的风险重复
+                    is_duplicate = False
+                    for kb_risk in knowledge_base_risks:
+                        if (kb_risk.get('text') == snippet and 
+                            kb_risk.get('desc') == lr.get('desc')):
+                            is_duplicate = True
+                            break
+                    
+                    if not is_duplicate:
+                        located_llm_risks.append({
+                            'page': p.get('page', 1),
+                            'start': idx,
+                            'end': idx + len(snippet),
+                            'level': lr.get('level', 'medium'),
+                            'desc': lr.get('desc', ''),
+                            'text': snippet,
+                        })
                     located = True
                     break
-        # 若无法定位，先追加无位置信息风险（可选，当前忽略以保证结构规范）
+
+    # 合并所有风险：知识库规则匹配的风险优先
+    all_risks = knowledge_base_risks + located_llm_risks
+    
+    # 添加调试日志
+    logger.info(f"[风险识别] 知识库规则匹配风险数量: {len(knowledge_base_risks)}")
+    logger.info(f"[风险识别] LLM识别风险数量: {len(located_llm_risks)}")
+    logger.info(f"[风险识别] 合并后总风险数量: {len(all_risks)}")
+    
+    # 如果知识库规则匹配的风险太少，增加LLM分析的权重
+    if len(knowledge_base_risks) < 3 and len(located_llm_risks) > 0:
+        logger.info("[风险识别] 知识库规则匹配风险较少，增加LLM识别风险的权重")
+        # 将LLM识别的风险等级适当提升
+        for risk in located_llm_risks:
+            if risk.get('level') == 'low':
+                risk['level'] = 'medium'
+            elif risk.get('level') == 'medium':
+                risk['level'] = 'high'
+
+    # 去重：基于文本内容和描述去重（放宽去重条件）
+    unique_risks = []
+    seen_combinations = set()
+    for r in all_risks:
+        text = r.get('text', '')
+        desc = r.get('desc', '')
+        # 只对完全相同的文本和描述进行去重，允许相似但不完全相同的风险
+        combination = f"{text}:{desc}"
+        if combination not in seen_combinations:
+            seen_combinations.add(combination)
+            unique_risks.append(r)
+        else:
+            # 如果文本相同但描述不同，保留不同的描述
+            text_only = text
+            if text_only not in seen_combinations:
+                seen_combinations.add(text_only)
+                unique_risks.append(r)
+    
+    logger.info(f"[风险识别] 去重后风险数量: {len(unique_risks)}")
+
+    # 二次去重：同页重叠片段/包含关系合并（优先级：high > medium > low，文本更长者优先）
+    def risk_priority(level: str) -> int:
+        lv = _normalize_level(level)
+        return 3 if lv == 'high' else 2 if lv == 'medium' else 1
+
+    def is_overlap_or_similar(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        if a.get('page') != b.get('page'):
+            return False
+        a_start, a_end = int(a.get('start') or -1), int(a.get('end') or -1)
+        b_start, b_end = int(b.get('start') or -1), int(b.get('end') or -1)
+        # 数值齐全才判断区间
+        if a_start >= 0 and b_start >= 0 and a_end >= 0 and b_end >= 0:
+            overlap = max(0, min(a_end, b_end) - max(a_start, b_start))
+            a_len = max(1, a_end - a_start)
+            b_len = max(1, b_end - b_start)
+            # 任一方 60% 以上被覆盖视为重复
+            if overlap / a_len >= 0.6 or overlap / b_len >= 0.6:
+                return True
+        # 文本包含关系/高度相似
+        ta = (a.get('text') or '').strip()
+        tb = (b.get('text') or '').strip()
+        if ta and tb:
+            if ta in tb or tb in ta:
+                return True
+            set_a = set(ta)
+            set_b = set(tb)
+            if set_a and set_b:
+                jacc = len(set_a & set_b) / len(set_a | set_b)
+                if jacc >= 0.8:
+                    return True
+        return False
+
+    merged: List[Dict[str, Any]] = []
+    for r in sorted(unique_risks, key=lambda x: (int(x.get('page') or 0), int(x.get('start') or 0))):
+        merged_into_existing = False
+        for i, kept in enumerate(merged):
+            if is_overlap_or_similar(kept, r):
+                # 选择优先级高/文本更长的作为代表
+                kept_score = (risk_priority(kept.get('level')), len((kept.get('text') or '')))
+                r_score = (risk_priority(r.get('level')), len((r.get('text') or '')))
+                if r_score > kept_score:
+                    merged[i] = r
+                merged_into_existing = True
+                break
+        if not merged_into_existing:
+            merged.append(r)
+
+    unique_risks = merged
+
+    # 按风险等级排序：high > medium > low
+    def risk_level_score(risk):
+        level = _normalize_level(risk.get('level', ''))
+        if level == 'high':
+            return 3
+        elif level == 'medium':
+            return 2
+        else:
+            return 1
+    
+    unique_risks.sort(key=risk_level_score, reverse=True)
+
+    # 确保至少有知识库规则匹配的风险
+    if len(unique_risks) == 0:
+        # 如果没有风险，尝试重新运行知识库规则匹配
+        analyzer = ContractRiskAnalyzer()
+        pages = state.get('pages') or []
+        for p in pages:
+            page_num = p.get('page', 1)
+            text = p.get('text', '')
+            page_risks = analyzer._analyze_page_risks(page_num, text)
+            unique_risks.extend([r.to_dict() for r in page_risks])
 
     formatted: List[Dict[str, Any]] = []
-    for r in risks_raw:
+    for r in unique_risks:
         item = {
             'page': r.get('page'),
             'start': r.get('start'),
@@ -158,14 +303,14 @@ def node_format(state: ContractState) -> ContractState:
         formatted.append(item)
     state['output_risks'] = formatted
     # 生成建议（依赖 output_risks）
-    if state.get('analysis_type') == 'advanced':
+    if state.get('analysis_type') == 'advanced' and not state.get('skip_suggestions'):
         try:
             snippet_pages = state.get('pages') or []
             combined_text = "\n\n".join([p.get('text', '') for p in snippet_pages])[:4000]
             risks_json = json.dumps({'risks': formatted}, ensure_ascii=False)
 
             # 逐条建议（JSON 对齐）
-            client = LLMClient(log_prompts=False, max_tokens=768, timeout=60, prefer_http=True)
+            client = LLMClient(log_prompts=False, max_tokens=1024, timeout=60, prefer_http=True)
             messages = build_chat_messages(
                 system_contract_analysis(),
                 llm_suggestion_per_risk_json_prompt(risks_json, combined_text)
@@ -199,7 +344,7 @@ def node_format(state: ContractState) -> ContractState:
             else:
                 # 兜底再回退：逐条调用，保证每条都有建议
                 try:
-                    per_client = LLMClient(log_prompts=False, max_tokens=512, timeout=60, prefer_http=True)
+                    per_client = LLMClient(log_prompts=False, max_tokens=768, timeout=60, prefer_http=True)
                     for item in formatted:
                         try:
                             risk_desc = item.get('desc') or ''
@@ -222,7 +367,7 @@ def node_format(state: ContractState) -> ContractState:
     return state
 
 
-def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None) -> Dict[str, Any]:
+def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None, skip_suggestions: bool = False) -> Dict[str, Any]:
     graph = StateGraph(ContractState)
     graph.add_node('extract_text', node_extract_text)
     graph.add_node('rule_risk', node_rule_risk)
@@ -239,11 +384,30 @@ def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None) -
     init_state: ContractState = {
         'file_path': file_path,
         'analysis_type': analysis_type or 'basic',
+        'skip_suggestions': skip_suggestions,
     }
     final_state = app.invoke(init_state)
+
+    # 兜底：若最终没有任何风险，回退到规则分析器的完整结果
+    output_risks = final_state.get('output_risks', []) or []
+    if not output_risks:
+        try:
+            logger.info("[流水线兜底] output_risks 为空，回退到 ContractRiskAnalyzer.analyze_contract_pdf")
+            analyzer = ContractRiskAnalyzer()
+            basic = analyzer.analyze_contract_pdf(file_path)
+            return {
+                'success': basic.get('success', True),
+                'risks': basic.get('risks', []),
+                'summary': basic.get('summary', {}),
+                'llm_analysis': final_state.get('llm_content'),
+                'suggestion': final_state.get('llm_suggestion'),
+            }
+        except Exception:
+            pass
+
     return {
         'success': True,
-        'risks': final_state.get('output_risks', []),
+        'risks': output_risks,
         'summary': final_state.get('summary', {}),
         'llm_analysis': final_state.get('llm_content'),
         'suggestion': final_state.get('llm_suggestion'),

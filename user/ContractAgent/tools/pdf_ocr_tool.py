@@ -14,6 +14,20 @@ from dataclasses import dataclass
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+# 导入我们完善的知识库
+try:
+    from user.ContractAgent.konwledge.contractRiskRules import ContractRiskRules
+    KNOWLEDGE_BASE_AVAILABLE = True
+    logger.info("[系统] 合同风险知识库可用")
+except ImportError as e:
+    try:
+        from konwledge.contractRiskRules  import ContractRiskRules
+        KNOWLEDGE_BASE_AVAILABLE = True
+        logger.info("[系统] 合同风险知识库可用")
+    except ImportError as e2:
+        KNOWLEDGE_BASE_AVAILABLE = False
+        logger.warning(f"[警告] 合同风险知识库不可用: {e2}")
+
 # PDF文本提取相关导入
 try:
     import pdfplumber
@@ -56,6 +70,10 @@ class RiskItem:
     text: str = ""
     rule_name: str = ""
     keywords: List[str] = None
+    case: str = ""
+    suggestions: List[str] = None
+    risk_level: str = ""
+    source: str = ""
 
     def to_dict(self) -> Dict:
         """转换为字典格式"""
@@ -67,7 +85,11 @@ class RiskItem:
             "desc": self.desc,
             "text": self.text,
             "rule_name": self.rule_name,
-            "keywords": self.keywords or []
+            "keywords": self.keywords or [],
+            "case": self.case,
+            "suggestions": self.suggestions or [],
+            "risk_level": self.risk_level,
+            "source": self.source
         }
 
 
@@ -75,10 +97,46 @@ class ContractRiskKnowledgeBase:
     """合同风险知识库"""
 
     def __init__(self):
-        self.risk_rules = self._load_risk_rules()
+        if KNOWLEDGE_BASE_AVAILABLE:
+            self.risk_rules = self._load_risk_rules_from_knowledge_base()
+        else:
+            self.risk_rules = self._load_fallback_risk_rules()
+            logger.warning("[警告] 使用备用风险规则，建议安装完善的知识库")
 
-    def _load_risk_rules(self) -> Dict:
-        """加载风险规则知识库"""
+    def _load_risk_rules_from_knowledge_base(self) -> Dict:
+        """从完善的知识库加载风险规则"""
+        try:
+            all_rules = ContractRiskRules.get_all_rules()
+            
+            # 按风险等级组织规则
+            risk_rules = {
+                'high_risk': [],
+                'medium_risk': [],
+                'low_risk': []
+            }
+            
+            for rule in all_rules:
+                level = rule.get('level', 'low')
+                if level == 'high':
+                    risk_rules['high_risk'].append(rule)
+                elif level == 'medium':
+                    risk_rules['medium_risk'].append(rule)
+                else:
+                    risk_rules['low_risk'].append(rule)
+            
+            logger.info(f"[知识库] 成功加载 {len(all_rules)} 个风险规则")
+            logger.info(f"[知识库] 高风险: {len(risk_rules['high_risk'])} 个")
+            logger.info(f"[知识库] 中风险: {len(risk_rules['medium_risk'])} 个")
+            logger.info(f"[知识库] 低风险: {len(risk_rules['low_risk'])} 个")
+            
+            return risk_rules
+            
+        except Exception as e:
+            logger.error(f"[错误] 加载知识库失败: {e}")
+            return self._load_fallback_risk_rules()
+
+    def _load_fallback_risk_rules(self) -> Dict:
+        """加载备用风险规则（原有硬编码规则）"""
         return {
             'high_risk': [
                 {
@@ -202,19 +260,19 @@ class ContractRiskKnowledgeBase:
                     ],
                     'keywords': ['应急', '断供', '备选', '接管', '机制'],
                     'desc': '缺乏供应链中断的应急处理机制',
-                    'score': 35
+                    'score': 25
                 }
             ],
             'low_risk': [
                 {
-                    'name': '合同条款不完整',
+                    'name': '验收程序瑕疵',
                     'patterns': [
-                        r'合同.*条款.*不完整',
-                        r'责任.*承担.*不明确',
-                        r'义务.*约定.*模糊'
+                        r'验收.*流程.*简单',
+                        r'仅.*外观.*检查',
+                        r'未.*抽检.*质量'
                     ],
-                    'keywords': ['条款', '责任', '义务'],
-                    'desc': '合同条款存在不完整或不明确的情况',
+                    'keywords': ['验收', '外观', '功能', '抽检', '检验', '质量'],
+                    'desc': '验收流程简单（如仅外观检查），但产品非核心部件且非定制化',
                     'score': 10
                 }
             ]
@@ -401,12 +459,19 @@ class ContractRiskAnalyzer:
         risks = []
 
         # 获取所有风险规则
-        all_rules = self.knowledge_base.get_all_rules()
+        all_rules = []
+        for level_rules in self.knowledge_base.risk_rules.values():
+            all_rules.extend(level_rules)
+        
+        logger.info(f"[页面分析] 第{page_num}页，文本长度: {len(text)}，规则总数: {len(all_rules)}")
 
         for rule in all_rules:
             page_risks = self._check_rule_on_page(page_num, text, rule)
+            if page_risks:
+                logger.info(f"[页面分析] 第{page_num}页，规则'{rule.get('name', '')}'匹配到{len(page_risks)}个风险")
             risks.extend(page_risks)
 
+        logger.info(f"[页面分析] 第{page_num}页，总风险数量: {len(risks)}")
         return risks
 
     def _check_rule_on_page(self, page_num: int, text: str, rule: Dict) -> List[RiskItem]:
@@ -419,15 +484,27 @@ class ContractRiskAnalyzer:
                 matches = list(re.finditer(pattern, text, re.IGNORECASE))
 
                 for match in matches:
+                    # 从知识库规则中获取详细信息
+                    level = rule.get('level', 'low')
+                    desc = rule.get('description', rule.get('desc', ''))
+                    case = rule.get('case', '')
+                    suggestions = rule.get('suggestions', [])
+                    risk_level = rule.get('risk_level', '')
+                    source = rule.get('source', '')
+                    
                     risk_item = RiskItem(
                         page=page_num,
                         start=match.start(),
                         end=match.end(),
-                        level=rule['level'],
-                        desc=rule['desc'],
+                        level=level,
+                        desc=desc,
                         text=match.group(),
-                        rule_name=rule['name'],
-                        keywords=rule['keywords']
+                        rule_name=rule.get('name', ''),
+                        keywords=rule.get('keywords', []),
+                        case=case,
+                        suggestions=suggestions,
+                        risk_level=risk_level,
+                        source=source
                     )
                     risks.append(risk_item)
 
@@ -441,26 +518,26 @@ class ContractRiskAnalyzer:
         """生成风险摘要"""
         summary = {
             'total_risks': len(risks),
-            'high_risks': len([r for r in risks if r.level == 'high_risk']),
-            'medium_risks': len([r for r in risks if r.level == 'medium_risk']),
-            'low_risks': len([r for r in risks if r.level == 'low_risk']),
+            'high_risks': len([r for r in risks if r.level == 'high']),
+            'medium_risks': len([r for r in risks if r.level == 'medium']),
+            'low_risks': len([r for r in risks if r.level == 'low']),
             'risk_level': 'low',
             'risk_score': 0
         }
 
-        # 计算风险分数
+        # 计算风险分数（降低权重，让更多风险被识别）
         for risk in risks:
-            if risk.level == 'high_risk':
-                summary['risk_score'] += 30
-            elif risk.level == 'medium_risk':
-                summary['risk_score'] += 20
+            if risk.level == 'high':
+                summary['risk_score'] += 25  # 从30降低到25
+            elif risk.level == 'medium':
+                summary['risk_score'] += 15  # 从20降低到15
             else:
-                summary['risk_score'] += 10
+                summary['risk_score'] += 8   # 从10降低到8
 
-        # 确定总体风险等级
-        if summary['risk_score'] >= 80:
+        # 降低风险等级阈值，包含更多中低风险项目
+        if summary['risk_score'] >= 60:  # 从80降低到60
             summary['risk_level'] = 'high'
-        elif summary['risk_score'] >= 50:
+        elif summary['risk_score'] >= 30:  # 从50降低到30
             summary['risk_level'] = 'medium'
         else:
             summary['risk_level'] = 'low'

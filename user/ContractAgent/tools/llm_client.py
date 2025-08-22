@@ -193,12 +193,20 @@ class LLMClient:
         # 优先使用 LangChain 的 stream
         if self._lc_client is not None:
             try:
+                chunk_count = 0
+                max_chunks = 2000  # 防止无限循环
+                
                 for event in self._lc_client.stream(  # type: ignore
                     messages,
                     temperature=self.temperature,
                     max_tokens=self.max_tokens,
                     **(extra_params or {}),
                 ):
+                    chunk_count += 1
+                    if chunk_count > max_chunks:
+                        logger.warning("LLM 流式输出超过最大块数限制，停止输出")
+                        break
+                        
                     chunk = getattr(event, "content", None)
                     if chunk:
                         yield str(chunk)
@@ -207,9 +215,17 @@ class LLMClient:
                 logger.warning("LLM 流式输出失败，降级为非流式: %s", e)
 
         # 降级为非流式：一次性生成后yield
-        resp = self.chat(messages, stream=False, extra_params=extra_params)
-        if resp.get("success") and resp.get("content"):
-            yield str(resp.get("content"))
+        try:
+            resp = self.chat(messages, stream=False, extra_params=extra_params)
+            if resp.get("success") and resp.get("content"):
+                content = str(resp.get("content"))
+                # 模拟流式输出，每100字符分块
+                chunk_size = 100
+                for i in range(0, len(content), chunk_size):
+                    yield content[i:i + chunk_size]
+        except Exception as e:
+            logger.error("LLM 非流式输出也失败: %s", e)
+            yield f"[错误] LLM调用失败: {str(e)}"
 
 
 def build_chat_messages(system_prompt: str, user_prompt: str, history: Optional[List[Dict[str, str]]] = None) -> List[Dict[str, str]]:
