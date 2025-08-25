@@ -29,7 +29,8 @@ DEBUG = True
 
 ALLOWED_HOSTS = ['*']
 
-
+TIME_ZONE = 'Asia/Shanghai'  # 设置为北京时区
+USE_TZ = True  # 启用时区支持
 # Application definition
 
 INSTALLED_APPS = [
@@ -145,7 +146,8 @@ AUTH_PASSWORD_VALIDATORS = [
 
 LANGUAGE_CODE = 'en-us'
 
-TIME_ZONE = 'UTC'
+# 统一使用上海时区（北京时间）
+TIME_ZONE = 'Asia/Shanghai'
 
 USE_I18N = True
 

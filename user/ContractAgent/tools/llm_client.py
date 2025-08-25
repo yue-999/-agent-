@@ -191,41 +191,103 @@ class LLMClient:
     def chat_stream(self, messages: List[Dict[str, str]], extra_params: Optional[Dict[str, Any]] = None):
         """生成式流式输出，逐段yield文本。若不支持流式则一次性返回完整内容。"""
         # 优先使用 LangChain 的 stream
-        if self._lc_client is not None:
-            try:
-                chunk_count = 0
-                max_chunks = 2000  # 防止无限循环
+        # if self._lc_client is not None:
+        #     try:
+        #         chunk_count = 0
+        #         max_chunks = 2000  # 防止无限循环
                 
-                for event in self._lc_client.stream(  # type: ignore
-                    messages,
-                    temperature=self.temperature,
-                    max_tokens=self.max_tokens,
-                    **(extra_params or {}),
-                ):
-                    chunk_count += 1
-                    if chunk_count > max_chunks:
-                        logger.warning("LLM 流式输出超过最大块数限制，停止输出")
-                        break
+        #         for event in self._lc_client.stream(  # type: ignore
+        #             messages,
+        #             temperature=self.temperature,
+        #             max_tokens=self.max_tokens,
+        #             **(extra_params or {}),
+        #         ):
+        #             chunk_count += 1
+        #             if chunk_count > max_chunks:
+        #                 logger.warning("LLM 流式输出超过最大块数限制，停止输出")
+        #                 break
                         
-                    chunk = getattr(event, "content", None)
+        #             chunk = getattr(event, "content", None)
+        #             if chunk:
+        #                 yield str(chunk)
+        #         return
+        #     except Exception as e:
+        #         logger.warning("LLM 流式输出失败，降级为非流式: %s", e)
+
+        # HTTP 直连(OpenAI兼容)的真实流式：逐行读取SSE并yield内容
+        try:
+            if not self.api_key:
+                raise RuntimeError("sk-99063917082b4d09b95beba95bffe82f")
+
+            url = (self.base_url.rstrip("/") + "/chat/completions") if self.base_url else "https://api.openai.com/v1/chat/completions"
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+            }
+            payload: Dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "temperature": self.temperature,
+                "max_tokens": self.max_tokens,
+                "stream": True,
+            }
+            if extra_params:
+                payload.update(extra_params)
+
+            data = json.dumps(payload).encode("utf-8")
+            req = urlrequest.Request(url, data=data, headers=headers, method="POST")
+            with urlrequest.urlopen(req, timeout=self.timeout) as resp:
+                # 按行读取SSE: 每行以 "data: ..." 形式
+                while True:
+                    line_bytes = resp.readline()
+                    if not line_bytes:
+                        break
+                    try:
+                        line = line_bytes.decode("utf-8").strip()
+                    except Exception:
+                        continue
+                    if not line:
+                        continue
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        if data_str == "[DONE]":
+                            break
+                        continue
+                    try:
+                        event = json.loads(data_str)
+                    except Exception:
+                        continue
+                    choices = event.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    # OpenAI样式
+                    chunk = delta.get("content")
                     if chunk:
                         yield str(chunk)
+                    else:
+                        # 某些兼容服务可能使用 message->content 累积
+                        message_obj = choices[0].get("message") or {}
+                        chunk2 = message_obj.get("content")
+                        if chunk2:
+                            yield str(chunk2)
                 return
-            except Exception as e:
-                logger.warning("LLM 流式输出失败，降级为非流式: %s", e)
-
-        # 降级为非流式：一次性生成后yield
-        try:
-            resp = self.chat(messages, stream=False, extra_params=extra_params)
-            if resp.get("success") and resp.get("content"):
-                content = str(resp.get("content"))
-                # 模拟流式输出，每100字符分块
-                chunk_size = 100
-                for i in range(0, len(content), chunk_size):
-                    yield content[i:i + chunk_size]
         except Exception as e:
-            logger.error("LLM 非流式输出也失败: %s", e)
-            yield f"[错误] LLM调用失败: {str(e)}"
+            logger.warning("HTTP 流式失败，降级为非流式: %s", e)
+
+        # 最后降级为非流式：一次性生成后分块yield
+        # try:
+        #     resp = self.chat(messages, stream=False, extra_params=extra_params)
+        #     if resp.get("success") and resp.get("content"):
+        #         content = str(resp.get("content"))
+        #         chunk_size = 100
+        #         for i in range(0, len(content), chunk_size):
+        #             yield content[i:i + chunk_size]
+        # except Exception as e:
+        #     logger.error("LLM 非流式输出也失败: %s", e)
+        #     yield f"[错误] LLM调用失败: {str(e)}"
 
 
 def build_chat_messages(system_prompt: str, user_prompt: str, history: Optional[List[Dict[str, str]]] = None) -> List[Dict[str, str]]:
