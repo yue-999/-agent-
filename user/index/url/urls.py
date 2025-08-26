@@ -2,6 +2,7 @@ from django.urls import path
 from django.views.generic import TemplateView
 from user.index.controller import userController
 from user.index.controller import permissionController
+from user.index.controller import task_controller
 
 
 app_name = 'index'
@@ -19,7 +20,11 @@ urlpatterns = [
     path('users/<int:user_id>/', userController.get_user_by_id, name='get_user_by_id'),
     path('users/<int:user_id>/status/', userController.update_user_status, name='update_user_status'),
     path('users/<int:user_id>/delete/', userController.delete_user, name='delete_user'),
-    
+    path('task/add-task/',task_controller.task_list,name='add_task'),
+    path('task/complete/', task_controller.complete_task, name='task_complete'),
+    path('task/expired/', task_controller.mark_expired_tasks, name='task_expired'),
+    path('task/delete/', task_controller.delete_tasks, name='task_delete'),
+
     # 权限管理相关
     path('permissions/current-user/', permissionController.get_current_user_permissions, name='get_current_user_permissions'),
     path('permissions/roles/', permissionController.get_all_roles, name='get_all_roles'),

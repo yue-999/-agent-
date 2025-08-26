@@ -19,6 +19,7 @@ class Role(models.Model):
 
     class Meta:
         db_table = 'roles'
+        managed = False
         verbose_name = '角色'
         verbose_name_plural = '角色'
 
@@ -53,6 +54,7 @@ class Permission(models.Model):
 
     class Meta:
         db_table = 'permissions'
+        managed = False
         verbose_name = '权限'
         verbose_name_plural = '权限'
 
@@ -88,6 +90,7 @@ class ApiResource(models.Model):
 
     class Meta:
         db_table = 'api_resources'
+        managed = False
         verbose_name = 'API资源'
         verbose_name_plural = 'API资源'
         unique_together = ('api_path', 'http_method')
@@ -105,6 +108,7 @@ class RolePermission(models.Model):
 
     class Meta:
         db_table = 'role_permissions'
+        managed = False
         verbose_name = '角色权限关联'
         verbose_name_plural = '角色权限关联'
         unique_together = ('role', 'permission')
@@ -123,6 +127,7 @@ class PermissionResource(models.Model):
 
     class Meta:
         db_table = 'permission_resources'
+        managed = False
         verbose_name = '权限资源关联'
         verbose_name_plural = '权限资源关联'
         unique_together = ('permission', 'resource_api')
@@ -140,6 +145,7 @@ class UserRole(models.Model):
 
     class Meta:
         db_table = 'user_roles'
+        managed = False
         verbose_name = '用户角色关联'
         verbose_name_plural = '用户角色关联'
         unique_together = ('user_id', 'role_id')

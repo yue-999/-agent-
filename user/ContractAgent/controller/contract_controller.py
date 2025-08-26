@@ -432,6 +432,7 @@ def advanced_contract_analysis_stream(request):
     file_path = None
     session_instance = None
     user_id = request.POST.get('user_id', 'anonymous')
+    started_at = timezone.now()
     try:
         pdf_file = request.FILES.get('contract_file')
 
@@ -476,6 +477,9 @@ def advanced_contract_analysis_stream(request):
 
         def stream_generator():
             nonlocal file_path
+            success = False
+            risk_count_for_log = 0
+            error_str_for_log = None
             try:
                 # 开始提示
                 start_msg = '开始执行合同分析...'
@@ -773,6 +777,8 @@ def advanced_contract_analysis_stream(request):
                             '分析已完成，生成最终报告',
                             analysis={'type': 'final_result', 'risk_count': len(risks_list)}
                         )
+                        success = True
+                        risk_count_for_log = len(risks_list)
                     except Exception as e:
                         error_msg = f'[警告] 生成建议时出现问题: {str(e)}'
                         yield sse_event('message', error_msg)
@@ -796,6 +802,7 @@ def advanced_contract_analysis_stream(request):
                         "timestamp": timezone.localtime().isoformat()
                     }
                     session_instance.save()
+                error_str_for_log = str(e)
             finally:
                 # 清理临时文件
                 if file_path and os.path.exists(file_path):
@@ -803,6 +810,29 @@ def advanced_contract_analysis_stream(request):
                         os.remove(file_path)
                     except Exception:
                         pass
+                # 无论成功失败都写一条通用日志，并累加使用次数
+                try:
+                    status_code = 200 if success else 500
+                    response_data = {'risk_count': risk_count_for_log} if success else {'error': error_str_for_log or 'unknown'}
+                    history_id = ContractAgent.record_api_history(
+                        request=request,
+                        api_code='contract.advanced_analysis.stream',
+                        user_id=str(user_id),
+                        status_code=status_code,
+                        response_data=response_data,
+                        started_at=started_at,
+                        finished_at=timezone.now(),
+                    )
+                    if history_id and session_instance:
+                        ContractAgent.link_history_and_increment_usage(
+                            session_id=str(session_instance.id),
+                            api_history_id=history_id,
+                            user_id=str(user_id),
+                            api_code='contract.advanced_analysis.stream',
+                            now_dt=timezone.now(),
+                        )
+                except Exception:
+                    pass
 
         response = StreamingHttpResponse(stream_generator(), content_type='text/event-stream')
         response['Cache-Control'] = 'no-cache'
