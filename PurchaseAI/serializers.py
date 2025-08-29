@@ -2,7 +2,8 @@ from rest_framework import serializers
 from .models import (
     PurchaseOrder, Supplier, PurchaseReturnOrder, PurchaseOrderItem,
     PurchaseReceipt, PurchaseApproval, PurchasePayment, PurchaseReturnItem,
-    PurchaseReturnLogistics, PurchaseReturnApproval, PurchaseReturnRefund, Product
+    PurchaseReturnLogistics, PurchaseReturnApproval, PurchaseReturnRefund, Product,
+    ConversationSession, ConversationMessage
 )
 
 
@@ -100,6 +101,46 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
     class Meta:
         model = PurchasePayment
         fields = ['payment_number', 'payment_amount', 'payment_time', 'payer_name']
+
+
+# ============== 采购推荐助手序列化器 ============== #
+class ConversationMessageSerializer(serializers.ModelSerializer):
+    """聊天消息序列化器"""
+    class Meta:
+        model = ConversationMessage
+        fields = ['message_id', 'role', 'content', 'created_at']
+        read_only_fields = ['message_id', 'created_at']
+
+
+class ConversationSessionSerializer(serializers.ModelSerializer):
+    """聊天会话序列化器"""
+    messages = ConversationMessageSerializer(many=True, read_only=True)
+    
+    class Meta:
+        model = ConversationSession
+        fields = ['session_id', 'user', 'created_at', 'updated_at', 'messages']
+        read_only_fields = ['session_id', 'created_at', 'updated_at']
+
+
+class ConversationCreateSerializer(serializers.Serializer):
+    """创建会话序列化器"""
+    user_id = serializers.IntegerField(required=False)
+
+
+class MessageCreateSerializer(serializers.Serializer):
+    """创建消息序列化器"""
+    session_id = serializers.CharField()
+    content = serializers.CharField()
+    role = serializers.ChoiceField(choices=ConversationMessage.ROLE_CHOICES)
+
+
+class QuerySerializer(serializers.Serializer):
+    """用户查询序列化器"""
+    session_id = serializers.CharField()
+    query = serializers.CharField()
+
+    model = PurchasePayment
+    # fields = ['payment_number', 'payment_amount', 'payment_time', 'payer_name']
 
 
 class PurchaseOrderDetailSerializer(serializers.ModelSerializer):

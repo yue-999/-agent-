@@ -1,5 +1,6 @@
 from django.db import models
 from django.utils import timezone
+import uuid
 
 from user.index.pojo.userModels import CustomUser
 
@@ -97,9 +98,53 @@ class PurchaseReceipt(models.Model):
     receiver_phone = models.CharField(max_length=20, verbose_name="收货人手机号")
     receive_time = models.DateTimeField(verbose_name="收货时间")
     received_quantity = models.IntegerField(verbose_name="收货数量")
-
+    
     class Meta:
         verbose_name = "采购收货信息"
+        verbose_name_plural = verbose_name
+        db_table = "purchase_receipt"
+
+    def __str__(self):
+        return self.receipt_number
+
+
+# ============== 采购推荐助手 ============== #
+class ConversationSession(models.Model):
+    """聊天会话表"""
+    session_id = models.CharField(max_length=50, primary_key=True, default=uuid.uuid4, editable=False, verbose_name="会话ID")
+    user = models.ForeignKey(CustomUser, on_delete=models.CASCADE, verbose_name="用户", related_name="conversation_sessions", null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+
+    class Meta:
+        verbose_name = "聊天会话"
+        verbose_name_plural = verbose_name
+        db_table = "conversation_session"
+
+    def __str__(self):
+        return f"会话 {self.session_id}"
+
+
+class ConversationMessage(models.Model):
+    """聊天消息表"""
+    ROLE_CHOICES = (
+        ("user", "用户"),
+        ("assistant", "助手"),
+    )
+    message_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False, verbose_name="消息ID")
+    session = models.ForeignKey(ConversationSession, on_delete=models.CASCADE, verbose_name="关联会话", related_name="messages")
+    role = models.CharField(max_length=10, choices=ROLE_CHOICES, verbose_name="消息角色")
+    content = models.TextField(verbose_name="消息内容")
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+
+    class Meta:
+        verbose_name = "聊天消息"
+        verbose_name_plural = verbose_name
+        db_table = "conversation_message"
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"{self.role}: {self.content[:20]}..."
         verbose_name_plural = verbose_name
         db_table = "purchase_receipt"
 
