@@ -21,4 +21,5 @@ urlpatterns = [
     # path('admin/', admin.site.urls),
     path('', include('user.index.url.urls')),
     path('contract/', include('user.ContractAgent.url.urls')),
+    path('api/purchase/', include('PurchaseAI.urls')),
 ]

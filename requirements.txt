@@ -6,3 +6,4 @@ PyJWT==2.8.0
 pdfplumber==0.11.4
 PyMuPDF==1.24.9
 pdfminer.six==20231228
+python-dotenv==0.21.0

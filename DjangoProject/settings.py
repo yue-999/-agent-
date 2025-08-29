@@ -11,11 +11,16 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 """
 
 from pathlib import Path
+import os
+from dotenv import load_dotenv
 
 from datetime import timedelta
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Load .env file
+load_dotenv(os.path.join(BASE_DIR, 'PurchaseAI', '.env'))
 
 
 # Quick-start development settings - unsuitable for production
@@ -44,6 +49,7 @@ INSTALLED_APPS = [
     'user.ContractAgent.apps.ContractAgentConfig',
     'rest_framework',
     'rest_framework_simplejwt',
+    'PurchaseAI.apps.PurchaseaiConfig',
 ]
 
 MIDDLEWARE = [
@@ -114,9 +120,9 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
         'NAME': 'company_info_db',
-        'USER': 'root',
-        'PASSWORD': 'xsj123@123',
-        'HOST': '127.0.0.1',
+        'USER': 'kuaikuai',
+        'PASSWORD': '123456',
+        'HOST': '192.168.100.147',
         'PORT': '3306',
     }
 }
