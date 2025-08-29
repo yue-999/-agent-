@@ -44,6 +44,7 @@ INSTALLED_APPS = [
     'user.ContractAgent.apps.ContractAgentConfig',
     'rest_framework',
     'rest_framework_simplejwt',
+    'PurchaseAI.apps.PurchaseaiConfig',
 ]
 
 MIDDLEWARE = [
@@ -114,9 +115,9 @@ DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.mysql',
         'NAME': 'company_info_db',
-        'USER': 'root',
-        'PASSWORD': 'xsj123@123',
-        'HOST': '127.0.0.1',
+        'USER': 'kuaikuai',
+        'PASSWORD': '123456',
+        'HOST': '192.168.100.147',
         'PORT': '3306',
     }
 }
