@@ -2,7 +2,7 @@ from django.db import models
 import uuid
 from django.utils import timezone
 
-
+from django.utils import timezone
 
 class ContractAssessmentSession(models.Model):
     # 状态选择定义
@@ -65,13 +65,13 @@ class ContractAssessmentSession(models.Model):
     def mark_completed(self):
         """标记会话为已完成状态"""
         self.status = self.Status.COMPLETED
-        self.completed_at = timezone.localtime()
+        self.completed_at = timezone.now().strftime('%Y-%m-%d-%H-%M')
         self.save()
 
     def mark_failed(self):
         """标记会话为失败状态"""
         self.status = self.Status.FAILED
-        self.completed_at = timezone.localtime()
+        self.completed_at = timezone.now().strftime('%Y-%m-%d-%H-%M')
         self.save()
 
     def add_message(self, role, content, analysis=None, context=None):
@@ -83,7 +83,7 @@ class ContractAssessmentSession(models.Model):
             'id': str(uuid.uuid4()),
             'role': role,
             'content': content,
-            'timestamp': timezone.localtime().isoformat()
+            'timestamp': timezone.now().strftime('%Y-%m-%d-%H-%M')
         }
 
         if analysis:

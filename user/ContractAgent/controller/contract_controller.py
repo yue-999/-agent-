@@ -1,6 +1,7 @@
 import hashlib
 import tempfile
 import time
+from typing import List
 
 from django.utils import timezone
 from requests import session
@@ -28,6 +29,24 @@ from user.ContractAgent.models.history_model import ContractAssessmentSession
 
 import logging
 logger = logging.getLogger(__name__)
+
+
+# 统一时间格式化：返回给前端统一使用 '%Y-%m-%d-%H-%M'
+def fmt(dt):
+    try:
+        if isinstance(dt, str):
+            return dt
+        d = dt
+        try:
+            d = timezone.localtime(dt) if hasattr(timezone, 'localtime') else dt
+        except Exception:
+            d = dt
+        return d.strftime('%Y-%m-%d-%H-%M')
+    except Exception:
+        try:
+            return timezone.localtime().strftime('%Y-%m-%d-%H-%M')
+        except Exception:
+            return ''
 
 
 
@@ -115,7 +134,7 @@ def sessions(request):
                 "data": {
                     "session_id": str(sess.id),
                     "session_title": sess.session_title,
-                    "created_at": sess.created_at,
+                    "created_at": fmt(sess.created_at),
                 }
             }, status=status.HTTP_200_OK)
 
@@ -131,8 +150,8 @@ def sessions(request):
                 'session_id': str(s.id),
                 'session_title': s.session_title,
                 'status': s.status,
-                'created_at': s.created_at,
-                'updated_at': s.updated_at,
+                'created_at': fmt(s.created_at),
+                'updated_at': fmt(s.updated_at),
                 'message_count': len(msgs),
                 'last_message_preview': last_preview,
             })
@@ -156,21 +175,39 @@ def session_messages(request, session_id: str):
         except ContractAssessmentSession.DoesNotExist:
             return Response({"code": 404, "message": "会话不存在"}, status=status.HTTP_404_NOT_FOUND)
 
+        # 解析分页参数，支持 limit=all/-1 返回全部
         try:
-            offset = int(request.GET.get('offset', '0'))
-            limit = int(request.GET.get('limit', '200'))
-            if limit > 500:
-                limit = 500
+            offset_param = request.GET.get('offset', '0')
+            limit_param = (request.GET.get('limit', '200') or '200').strip().lower()
+            offset = int(offset_param)
+            if limit_param in ('all', '-1', 'max'):
+                limit = None  # 表示全部
+            else:
+                limit = int(limit_param)
+                if limit > 500:
+                    limit = 500
         except Exception:
             offset, limit = 0, 200
 
         messages_list = (sess.session_data or {}).get('messages', [])
-        slice_list = messages_list[offset: offset + limit]
+        if offset < 0:
+            offset = 0
+        if limit is None:
+            slice_list = messages_list[offset:]
+            limit_out = 'all'
+        else:
+            slice_list = messages_list[offset: offset + limit]
+            limit_out = limit
         return Response({
             'code': 200,
             'message': '获取成功',
             'data': slice_list,
-            'paging': {'offset': offset, 'limit': limit, 'total': len(messages_list)}
+            'paging': {
+                'offset': offset,
+                'limit': limit_out,
+                'total': len(messages_list),
+                'returned': len(slice_list)
+            }
         }, status=status.HTTP_200_OK)
     except Exception as e:
         return Response({"code": 500, "message": f"服务器错误: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -328,45 +365,33 @@ def contract_chat_stream(request):
                 start_msg = '开始继续对话...'
                 yield sse_event('message', start_msg)
 
-                if user_msg:
-                    session_instance.add_message('user', user_msg)
+                # 使用 LangGraph 聊天小图进行上下文构建与流式回答
+                from user.ContractAgent.service.chat_pipeline import run_contract_chat_pipeline
 
-                # 准备上下文
-                sdata = session_instance.session_data or {}
-                risks = (((sdata.get('analysis_result') or {}).get('data') or {}).get('risks') or [])
-                # 取前若干条风险概述用于上下文
-                risk_summaries = []
-                for r in risks[:8]:
-                    desc = (r.get('desc') or '')[:120]
-                    page = r.get('page')
-                    risk_summaries.append(f"- P{page}: {desc}")
-                risks_context = "\n".join(risk_summaries)
+                def cb(ev, data):
+                    try:
+                        yield sse_event(ev, str(data))
+                    except Exception:
+                        pass
 
-                context_note = (
-                    "以下为与本合同相关的风险提要，供回答时参考：\n" + risks_context
-                ) if risk_summaries else ""
+                # 通过闭包/生成器桥接回调与 SSE 流
+                chunks: List[str] = []
+                def stream_cb(ev, piece):
+                    chunks.append(str(piece))
 
-                chat_user_prompt = (context_note + "\n\n用户问题：" + user_msg).strip()
-
-                client = LLMClient(log_prompts=False, max_tokens=768, timeout=120, prefer_http=True)
-                messages = build_chat_messages(system_contract_analysis(), chat_user_prompt, history=sdata.get('messages'))
-
-                full_content = ""
-                for chunk in client.chat_stream(messages):
-                    if not chunk:
-                        continue
-                    full_content += str(chunk)
-                    yield sse_event('chat', str(chunk))
-
-                if full_content:
-                    session_instance.add_message('ai', full_content)
+                # 调用聊天流水线（内部会把 user/ai 消息写入会话）
+                out = run_contract_chat_pipeline(session_id=str(session_instance.id), user_msg=user_msg or '', stream_cb=lambda ev, d: (chunks.append(str(d)), None))
+                # 逐条把累计的片段推给前端
+                for c in chunks:
+                    yield sse_event('chat', c)
 
                 final_payload = json.dumps({
                     'code': 200,
                     'message': '对话完成',
                     'data': {
-                        'content': full_content,
-                        'session_id': str(session_instance.id)
+                        'content': out.get('content',''),
+                        'session_id': str(session_instance.id),
+                        'sources': out.get('sources',[])
                     }
                 }, ensure_ascii=False)
                 yield sse_event('result', final_payload)
@@ -377,7 +402,6 @@ def contract_chat_stream(request):
         response = StreamingHttpResponse(stream_generator(), content_type='text/event-stream; charset=utf-8')
         response['Cache-Control'] = 'no-cache, no-transform'
         response['X-Accel-Buffering'] = 'no'
-        response['Connection'] = 'keep-alive'
         return response
     except Exception as e:
         return Response({"code": 500, "message": f"服务器错误: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -927,6 +951,10 @@ def advanced_contract_analysis_stream(request):
                     pages = text_result.get('pages', []) if isinstance(text_result, dict) else []
                     combined_text = "\n\n".join([p.get('text', '') for p in pages])[:4000]
                     yield sse_event('message', f'文本提取完成，共{len(pages)}页，总长度{len(combined_text)}字符')
+                    try:
+                        session_instance.add_message('ai', f'文本提取完成，共{len(pages)}页，总长度{len(combined_text)}字符')
+                    except Exception:
+                        pass
 
                     # 风险识别思考流（流式输出）
                     try:
@@ -936,10 +964,20 @@ def advanced_contract_analysis_stream(request):
                             '请先用【思考】分步骤说明如何从合同文本中识别风险（关键特征、定位方法、判定标准等），随后会输出JSON，但本阶段仅需输出思考文本。\n\n合同文本（节选）：\n' + combined_text[:2000]
                         )
                         think_messages = build_chat_messages(system_contract_analysis(), think_user)
+                        _think_buf = []
                         for tchunk in think_client.chat_stream(think_messages):
                             if not tchunk:
                                 continue
-                            yield sse_event('risk_think', str(tchunk))
+                            seg = str(tchunk)
+                            _think_buf.append(seg)
+                            # 实时给前端
+                            yield sse_event('risk_think', seg)
+                        # 将思考全文也写入会话，便于历史查看
+                        try:
+                            full_think = ''.join(_think_buf)
+                            session_instance.add_message('ai', full_think, context={'action': 'risk_think'})
+                        except Exception:
+                            pass
                         yield sse_event('message', '风险识别思考流结束')
                     except Exception as te:
                         yield sse_event('message', f'[提示] 风险识别思考流异常: {str(te)}，已跳过')
@@ -952,6 +990,12 @@ def advanced_contract_analysis_stream(request):
                         disable_merge=(str(request.GET.get('merge') or '').lower() in ('off', '0', 'false', 'no'))
                     )
                     formatted = _format_risks(advanced_result)
+
+                    # 将本次分析结果摘要也记录进 messages，便于“获取记录”接口完整展示
+                    try:
+                        session_instance.add_message('ai', json.dumps({'type': 'analysis_summary', 'data': formatted}, ensure_ascii=False), context={'action': 'analysis_summary'})
+                    except Exception:
+                        pass
 
                     final_payload = json.dumps({
                         'code': 200,
@@ -1046,8 +1090,8 @@ def advanced_contract_analysis_stream(request):
                         user_id=str(user_id),
                         status_code=status_code,
                         response_data=response_data,
-                        started_at=started_at,
-                        finished_at=timezone.now(),
+                        started_at=fmt(timezone.now()),
+                        finished_at=fmt(timezone.now()),
                     )
                     if history_id and session_instance:
                         ContractAgent.link_history_and_increment_usage(
@@ -1055,7 +1099,7 @@ def advanced_contract_analysis_stream(request):
                             api_history_id=history_id,
                             user_id=str(user_id),
                             api_code='contract.advanced_analysis.stream',
-                            now_dt=timezone.now(),
+                            now_dt=fmt(timezone.now()),
                         )
                 except Exception:
                     pass
@@ -1075,7 +1119,7 @@ def advanced_contract_analysis_stream(request):
         if session_instance:
             session_instance.add_message('ai', f'服务器错误: {str(e)}', analysis={'error': str(e)})
             session_instance.status = ContractAssessmentSession.Status.FAILED
-            session_instance.session_data = {"error": str(e), "timestamp": timezone.localtime().isoformat()}
+            session_instance.session_data = {"error": str(e), "timestamp": fmt(timezone.localtime())}
             session_instance.save()
         return Response({"code": 500, "message": f"服务器错误: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -1097,7 +1141,7 @@ def advanced_contract_analysis_stream(request):
             session_instance.status = ContractAssessmentSession.Status.FAILED
             session_instance.session_data = {
                 "error": str(e),
-                "timestamp": timezone.localtime().isoformat()
+                "timestamp": fmt(timezone.localtime())
             }
             session_instance.save()
 

@@ -103,7 +103,7 @@ class ContractAgent:
             if now_dt is not None:
                 usage.last_used_at = now_dt
             else:
-                usage.last_used_at = timezone.now()
+                usage.last_used_at = timezone.now().strftime('%Y-%m-%d-%H-%M')
             usage.save()
         except Exception as e:
             logging.getLogger(__name__).warning("increment usage failed: %s", e)
@@ -139,8 +139,8 @@ class ContractAgent:
             except Exception:
                 pass
 
-            started_at = started_at or timezone.now()
-            finished_at = finished_at or timezone.now()
+            started_at = started_at or timezone.now().strftime('%Y-%m-%d-%H-%M')
+            finished_at = finished_at or timezone.now().strftime('%Y-%m-%d-%H-%M')
             duration_ms = int((finished_at - started_at).total_seconds() * 1000)
 
             try:

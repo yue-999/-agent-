@@ -229,20 +229,22 @@ def node_format(state: ContractState) -> ContractState:
         return 3 if lv == 'high' else 2 if lv == 'medium' else 1
 
     def is_overlap_or_similar(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-        # 仅在同一风险描述下进行合并，避免不同语义被误并
-        if (a.get('desc') or '') != (b.get('desc') or ''):
-            return False
+        # 放宽条件：同页且区间高度重叠/接近，或文本高度相似/包含，即认为是同一位置的重复风险
         if a.get('page') != b.get('page'):
             return False
         a_start, a_end = int(a.get('start') or -1), int(a.get('end') or -1)
         b_start, b_end = int(b.get('start') or -1), int(b.get('end') or -1)
         # 数值齐全才判断区间
         if a_start >= 0 and b_start >= 0 and a_end >= 0 and b_end >= 0:
-            overlap = max(0, min(a_end, b_end) - max(a_start, b_start))
+            inter = max(0, min(a_end, b_end) - max(a_start, b_start))
+            union = max(1, max(a_end, b_end) - min(a_start, b_start))
             a_len = max(1, a_end - a_start)
             b_len = max(1, b_end - b_start)
-            # 任一方 90% 以上被覆盖才视为重复（更保守，保留更多命中）
-            if overlap / a_len >= 0.9 or overlap / b_len >= 0.9:
+            # IoU>=0.6 或单边覆盖>=0.9 视为重复
+            if inter / union >= 0.6 or inter / a_len >= 0.9 or inter / b_len >= 0.9:
+                return True
+            # 边界接近（起止点差不超过3）也认为重复
+            if abs(a_start - b_start) <= 3 and abs(a_end - b_end) <= 3:
                 return True
         # 文本包含关系/高度相似
         ta = (a.get('text') or '').strip()
@@ -254,7 +256,7 @@ def node_format(state: ContractState) -> ContractState:
             set_b = set(tb)
             if set_a and set_b:
                 jacc = len(set_a & set_b) / len(set_a | set_b)
-                if jacc >= 0.95:
+                if jacc >= 0.9:
                     return True
         return False
 
@@ -264,11 +266,18 @@ def node_format(state: ContractState) -> ContractState:
             merged_into_existing = False
             for i, kept in enumerate(merged):
                 if is_overlap_or_similar(kept, r):
-                    # 选择优先级高/文本更长的作为代表
-                    kept_score = (risk_priority(kept.get('level')), len((kept.get('text') or '')))
-                    r_score = (risk_priority(r.get('level')), len((r.get('text') or '')))
-                    if r_score > kept_score:
-                        merged[i] = r
+                    # 合并：区间取最小起点-最大终点，文本取更长者，等级取更高者，描述优先保留非空
+                    kept['start'] = min(int(kept.get('start') or 0), int(r.get('start') or 0)) if kept.get('start') is not None and r.get('start') is not None else kept.get('start') or r.get('start')
+                    kept['end'] = max(int(kept.get('end') or 0), int(r.get('end') or 0)) if kept.get('end') is not None and r.get('end') is not None else kept.get('end') or r.get('end')
+                    kept_text = kept.get('text') or ''
+                    r_text = r.get('text') or ''
+                    kept['text'] = r_text if len(r_text) > len(kept_text) else kept_text
+                    # 等级：取优先级高者
+                    if risk_priority(r.get('level')) > risk_priority(kept.get('level')):
+                        kept['level'] = r.get('level')
+                    # 描述：尽量保留信息量更多的（更长者）
+                    if len((r.get('desc') or '')) > len((kept.get('desc') or '')):
+                        kept['desc'] = r.get('desc')
                     merged_into_existing = True
                     break
             if not merged_into_existing:
@@ -549,6 +558,9 @@ def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None, s
     init_state: ContractState = {
         'file_path': file_path,
         'analysis_type': analysis_type or 'basic',
+
+
+
         'skip_suggestions': skip_suggestions,
         'disable_merge': disable_merge,
     }
