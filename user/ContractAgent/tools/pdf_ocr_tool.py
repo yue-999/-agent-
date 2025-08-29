@@ -9,6 +9,8 @@ import json
 import logging
 from typing import List, Dict, Tuple, Optional
 from dataclasses import dataclass
+import difflib
+from collections import defaultdict
 
 # 设置日志
 logging.basicConfig(level=logging.INFO)
@@ -398,6 +400,182 @@ class PDFTextExtractor:
             })
 
         return pages
+
+
+class PDFComparator:
+    """PDF文档比较工具"""
+
+    def __init__(self, extractor):
+        """
+        初始化比较器
+
+        Args:
+            extractor: PDF文本提取器实例
+        """
+        self.extractor = extractor
+
+    def compare_pdfs(self, pdf_path1: str, pdf_path2: str) -> Dict:
+        """
+        比较两个PDF文档的差异
+
+        Args:
+            pdf_path1: 第一个PDF文件路径
+            pdf_path2: 第二个PDF文件路径
+
+        Returns:
+            Dict: 包含比较结果的字典
+        """
+        # 提取两个PDF的文本
+        result1 = self.extractor.extract_text(pdf_path1)
+        result2 = self.extractor.extract_text(pdf_path2)
+
+        if not result1['success'] or not result2['success']:
+            return {
+                'success': False,
+                'error': f"提取失败: PDF1: {result1.get('error')}, PDF2: {result2.get('error')}"
+            }
+
+        # 获取页面文本
+        pages1 = result1['pages']
+        pages2 = result2['pages']
+
+        # 比较文档
+        comparison_result = self._compare_pages(pages1, pages2)
+
+        return {
+            'success': True,
+            'pdf1_page_count': len(pages1),
+            'pdf2_page_count': len(pages2),
+            'comparison': comparison_result
+        }
+
+    def _compare_pages(self, pages1: List[Dict], pages2: List[Dict]) -> Dict:
+        """
+        比较两个PDF的页面内容
+
+        Args:
+            pages1: 第一个PDF的页面列表
+            pages2: 第二个PDF的页面列表
+
+        Returns:
+            Dict: 比较结果
+        """
+        result = {
+            'page_changes': [],
+            'added_pages': [],
+            'removed_pages': [],
+            'total_changes': 0
+        }
+
+        max_pages = max(len(pages1), len(pages2))
+
+        for page_num in range(1, max_pages + 1):
+            page1 = None
+            page2 = None
+
+            if page_num <= len(pages1):
+                page1 = pages1[page_num - 1]
+            if page_num <= len(pages2):
+                page2 = pages2[page_num - 1]
+
+            # 处理页面存在性
+            if page1 and not page2:
+                result['removed_pages'].append(page_num)
+                continue
+            elif not page1 and page2:
+                result['added_pages'].append(page_num)
+                continue
+
+            # 比较页面内容
+            text1 = page1['text']
+            text2 = page2['text']
+
+            if text1 == text2:
+                # 页面内容相同
+                result['page_changes'].append({
+                    'page': page_num,
+                    'status': 'unchanged',
+                    'changes': []
+                })
+            else:
+                # 页面内容不同，进行详细比较
+                changes = self._compare_text(text1, text2)
+                result['page_changes'].append({
+                    'page': page_num,
+                    'status': 'modified',
+                    'changes': changes
+                })
+                result['total_changes'] += len(changes)
+
+        return result
+
+    def _compare_text(self, text1: str, text2: str) -> List[Dict]:
+        """
+        比较两段文本的差异（基于字符级别比较），忽略空格差异
+
+        Args:
+            text1: 第一段文本
+            text2: 第二段文本
+
+        Returns:
+            List[Dict]: 差异列表，包含差异类型、内容和位置信息
+        """
+        # 移除所有空格和换行符，只比较实质内容
+        clean_text1 = re.sub(r'\s+', '', text1)
+        clean_text2 = re.sub(r'\s+', '', text2)
+
+        # 如果清理后的文本相同，则认为没有实质性差异
+        if clean_text1 == clean_text2:
+            return []
+
+        # 使用difflib进行字符级别的比较
+        matcher = difflib.SequenceMatcher(None, text1, text2)
+        changes = []
+
+        for opcode, i1, i2, j1, j2 in matcher.get_opcodes():
+            if opcode == 'replace':
+                # 替换操作
+                old_text = text1[i1:i2]
+                new_text = text2[j1:j2]
+
+                # 检查是否是纯空格差异
+                if re.sub(r'\s+', '', old_text) == re.sub(r'\s+', '', new_text):
+                    continue
+
+                changes.append({
+                    'type': 'replaced',
+                    'position': i1,
+                    'old_content': old_text,
+                    'new_content': new_text
+                })
+            elif opcode == 'delete':
+                # 删除操作
+                deleted_text = text1[i1:i2]
+
+                # 检查是否是纯空格
+                if re.sub(r'\s+', '', deleted_text) == '':
+                    continue
+
+                changes.append({
+                    'type': 'removed',
+                    'position': i1,
+                    'content': deleted_text
+                })
+            elif opcode == 'insert':
+                # 插入操作
+                inserted_text = text2[j1:j2]
+
+                # 检查是否是纯空格
+                if re.sub(r'\s+', '', inserted_text) == '':
+                    continue
+
+                changes.append({
+                    'type': 'added',
+                    'position': i1,  # 使用原始文本中的位置
+                    'content': inserted_text
+                })
+
+        return changes
 
 
 class ContractRiskAnalyzer:

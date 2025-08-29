@@ -1,9 +1,12 @@
+import os
 from typing import TypedDict, List, Dict, Any, Optional
 import logging
-
-from langgraph.graph import StateGraph, END
-
-from user.ContractAgent.tools.pdf_ocr_tool import PDFTextExtractor, ContractRiskAnalyzer
+import re
+from typing import Literal, Tuple
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openai import ChatOpenAI
+from langgraph.graph import StateGraph, END, state
+from user.ContractAgent.tools.pdf_ocr_tool import PDFTextExtractor, ContractRiskAnalyzer, PDFComparator
 from user.ContractAgent.tools.llm_client import LLMClient, build_chat_messages
 from user.ContractAgent.tools.prompts import (
     system_contract_analysis,
@@ -19,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 class ContractState(TypedDict, total=False):
     file_path: str
+    file_path2: str
     analysis_type: str
     skip_suggestions: bool
     disable_merge: bool
@@ -28,7 +32,8 @@ class ContractState(TypedDict, total=False):
     llm_content: Optional[str]
     llm_suggestion: Optional[str]
     output_risks: List[Dict[str, Any]]
-
+    intent: Optional[str]
+    comparison: Optional[Dict]
 
 def _normalize_level(level: str) -> str:
     if not level:
@@ -113,18 +118,18 @@ def node_llm(state: ContractState) -> ContractState:
 
 def node_format(state: ContractState) -> ContractState:
     risks_raw = state.get('risks_raw') or []
-    
+
     # 优先保留知识库规则匹配的风险
     knowledge_base_risks = []
     llm_risks = []
-    
+
     # 分离知识库规则匹配的风险和LLM识别的风险
     for r in risks_raw:
         if r.get('rule_name'):  # 有规则名称说明是知识库匹配的
             knowledge_base_risks.append(r)
         else:
             llm_risks.append(r)
-    
+
     # 合并LLM识别的JSON风险
     llm_json = state.get('llm_content')
     if llm_json:
@@ -136,7 +141,7 @@ def node_format(state: ContractState) -> ContractState:
             if content.endswith('```'):
                 content = content[:-3]  # 移除 ```
             content = content.strip()
-            
+
             parsed = json.loads(content)
             if isinstance(parsed, dict) and isinstance(parsed.get('risks'), list):
                 for r in parsed['risks']:
@@ -163,11 +168,11 @@ def node_format(state: ContractState) -> ContractState:
                     # 检查是否与知识库规则匹配的风险重复
                     is_duplicate = False
                     for kb_risk in knowledge_base_risks:
-                        if (kb_risk.get('text') == snippet and 
+                        if (kb_risk.get('text') == snippet and
                             kb_risk.get('desc') == lr.get('desc')):
                             is_duplicate = True
                             break
-                    
+
                     if not is_duplicate:
                         located_llm_risks.append({
                             'page': p.get('page', 1),
@@ -182,12 +187,12 @@ def node_format(state: ContractState) -> ContractState:
 
     # 合并所有风险：知识库规则匹配的风险优先
     all_risks = knowledge_base_risks + located_llm_risks
-    
+
     # 添加调试日志
     logger.info(f"[风险识别] 知识库规则匹配风险数量: {len(knowledge_base_risks)}")
     logger.info(f"[风险识别] LLM识别风险数量: {len(located_llm_risks)}")
     logger.info(f"[风险识别] 合并后总风险数量: {len(all_risks)}")
-    
+
     # 如果知识库规则匹配的风险太少，增加LLM分析的权重
     if len(knowledge_base_risks) < 3 and len(located_llm_risks) > 0:
         logger.info("[风险识别] 知识库规则匹配风险较少，增加LLM识别风险的权重")
@@ -215,7 +220,7 @@ def node_format(state: ContractState) -> ContractState:
             if text_only not in seen_combinations:
                 seen_combinations.add(text_only)
                 unique_risks.append(r)
-    
+
     logger.info(f"[风险识别] 去重后风险数量: {len(unique_risks)}")
 
     # 二次去重：同页重叠片段/包含关系合并（优先级：high > medium > low，文本更长者优先）
@@ -280,7 +285,7 @@ def node_format(state: ContractState) -> ContractState:
             return 2
         else:
             return 1
-    
+
     unique_risks.sort(key=risk_level_score, reverse=True)
 
     # 确保至少有知识库规则匹配的风险
@@ -372,6 +377,161 @@ def node_format(state: ContractState) -> ContractState:
     return state
 
 
+
+
+def node_detect_intent(state: ContractState) -> ContractState:
+    """
+    根据用户 query 判断是 'analyze' 还是 'compare'，
+    并把结果写进 state['intent']，后续节点直接读取。
+    """
+    query = (state.get("query") or "").strip().lower()
+
+    # ---------- 优先使用大模型一句话判定 ----------
+    intent = None
+    try:
+        client = LLMClient(
+            log_prompts=False,
+            max_tokens=16,
+            timeout=5,
+            prefer_http=True,
+            temperature=0
+        )
+        sys_msg = (
+            "你是意图分类器，仅返回 JSON：{\"intent\":\"compare\"} 或 {\"intent\":\"analyze\"}"
+        )
+        user_msg = f"用户说：{query}"
+        messages = [{"role": "system", "content": sys_msg},
+                    {"role": "user", "content": user_msg}]
+        resp = client.chat(messages)
+        intent = json.loads(resp.get("content", "{}")).get("intent")
+    except Exception:
+        intent = None
+
+    # ---------- 回退：关键词规则（不再以文件数量为主） ----------
+    if not intent:
+        kws_compare = ["compare", "对比", "比较", "差异", "区别", "不同"]
+        if any(k in query for k in kws_compare):
+            intent = "compare"
+        else:
+            intent = "analyze"
+
+    state["intent"] = intent
+    return state
+
+
+
+def detect_intent_label(query: str) -> str:
+    """
+    仅根据 query 返回 'compare' 或 'analyze'，用于控制器快速判定。
+    规则：关键词优先（对比/差异/比较/不同/区别/compare 命中则 compare），否则 analyze。
+    不调用任何 LLM，避免额外延迟。
+    """
+    q = (query or '').strip().lower()
+    kws_compare = ["compare", "对比", "比较", "差异", "区别", "不同"]
+    try:
+        if any(k in q for k in kws_compare):
+            return 'compare'
+    except Exception:
+        pass
+    return 'analyze'
+
+# 合同对比
+def node_compare_pdfs(state: ContractState) -> ContractState:
+    try:
+        comparator = PDFComparator(extractor=PDFTextExtractor())
+        result = comparator.compare_pdfs(state.get("file_path"), state.get("file_path2"))
+        state["comparison"] = result
+    except Exception as e:
+        logger.error(f"合同对比失败：{e}")
+        state["comparison"] = {"success": False, "error": str(e)}
+    return state
+
+
+def route_by_intent(state: ContractState) -> str:
+    """
+    根据 state['intent'] 决定下一步
+    返回节点 id 字符串
+    """
+    intent = (state.get("intent") or "analyze").strip().lower()
+    if intent == "compare":
+        return "compare_pdfs"
+    return "extract_text"
+
+
+def run_contract_auto_pipeline(query: str, file_path: str, file_path2: Optional[str] = None,
+                               analysis_type: Optional[str] = None, skip_suggestions: bool = False,
+                               disable_merge: bool = False) -> Dict[str, Any]:
+    """
+    自动分流：根据 query 语义选择 'analyze' 或 'compare'。
+    - analyze: extract_text -> rule_risk -> llm -> format -> END
+    - compare: compare_pdfs -> END
+    返回 dict 中包含 intent 字段；compare 分支返回 comparison。
+    """
+    graph = StateGraph(ContractState)
+    graph.add_node('detect_intent', node_detect_intent)
+    graph.add_node('compare_pdfs', node_compare_pdfs)
+    graph.add_node('extract_text', node_extract_text)
+    graph.add_node('rule_risk', node_rule_risk)
+    graph.add_node('llm', node_llm)
+    graph.add_node('format', node_format)
+
+    graph.set_entry_point('detect_intent')
+    graph.add_conditional_edges('detect_intent', route_by_intent)
+
+    # 分支连线
+    graph.add_edge('compare_pdfs', END)
+    graph.add_edge('extract_text', 'rule_risk')
+    graph.add_edge('rule_risk', 'llm')
+    graph.add_edge('llm', 'format')
+    graph.add_edge('format', END)
+
+    app = graph.compile()
+    init_state: ContractState = {
+        'query': query or '',
+        'file_path': file_path,
+        'file_path2': file_path2,
+        'analysis_type': analysis_type or 'basic',
+        'skip_suggestions': skip_suggestions,
+        'disable_merge': disable_merge,
+    }
+    final_state = app.invoke(init_state)
+
+    intent = (final_state.get('intent') or 'analyze').lower()
+    if intent == 'compare':
+        return {
+            'success': True,
+            'intent': 'compare',
+            'comparison': final_state.get('comparison') or {},
+        }
+
+    # analyze 分支：沿用原 run_contract_pipeline 的返回结构
+    output_risks = final_state.get('output_risks', []) or []
+    if not output_risks:
+        try:
+            logger.info("[auto流水线兜底] output_risks 为空，回退到 ContractRiskAnalyzer.analyze_contract_pdf")
+            analyzer = ContractRiskAnalyzer()
+            basic = analyzer.analyze_contract_pdf(file_path)
+            return {
+                'success': basic.get('success', True),
+                'intent': 'analyze',
+                'risks': basic.get('risks', []),
+                'summary': basic.get('summary', {}),
+                'llm_analysis': final_state.get('llm_content'),
+                'suggestion': final_state.get('llm_suggestion'),
+            }
+        except Exception:
+            pass
+
+    return {
+        'success': True,
+        'intent': 'analyze',
+        'risks': output_risks,
+        'summary': final_state.get('summary', {}),
+        'llm_analysis': final_state.get('llm_content'),
+        'suggestion': final_state.get('llm_suggestion'),
+    }
+
+
 def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None, skip_suggestions: bool = False, disable_merge: bool = False) -> Dict[str, Any]:
     graph = StateGraph(ContractState)
     graph.add_node('extract_text', node_extract_text)
@@ -418,5 +578,3 @@ def run_contract_pipeline(file_path: str, analysis_type: Optional[str] = None, s
         'llm_analysis': final_state.get('llm_content'),
         'suggestion': final_state.get('llm_suggestion'),
     }
-
-

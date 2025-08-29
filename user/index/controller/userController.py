@@ -1,10 +1,13 @@
 from django.http import JsonResponse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from user.ContractAgent.service.agent_service import ContractAgent
+from user.index.pojo.agent import AgentUsage
 from user.index.service.userService import UserService
 from user.index.mapper.user import UserMapper
 from user.index.pojo.serializers import (
@@ -285,10 +288,47 @@ def delete_user(request, user_id):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated])
-@require_role('admin')
+@permission_classes([AllowAny])
+# @require_role('admin')
 def test(request):
-    # 你的业务逻辑
+
+    # 业务逻辑
+
+    response_data = {
+        "code": 200,
+        "message": "获取成功",
+    }
+    
+    # 获取用户ID，处理未登录情况
+    try:
+        user_id = str(request.user.id) if request.user.is_authenticated else 'anonymous'
+    except:
+        user_id = 'anonymous'
+    
+    try:
+        history_id = ContractAgent.record_api_history(
+            request=request,
+            api_code='user.test.tests',
+            user_id=user_id,
+            status_code=200,
+            response_data=response_data,
+            started_at=timezone.now(),
+            finished_at=timezone.now(),
+        )
+
+        ContractAgent.link_history_and_increment_usage(
+            session_id='',
+            api_history_id=history_id,
+            user_id=(str(request.user.id) if getattr(request.user, 'is_authenticated', False) else 'anonymous'),
+            api_code='user.test.tests',
+            now_dt=timezone.now(),
+        )
+    except Exception as e:
+        print(f"API历史记录失败: {str(e)}")  # 添加错误日志
+        import traceback
+        traceback.print_exc()  # 打印完整错误堆栈
+        pass
+    
     return JsonResponse({
         "code": 200,
         "message":"测试测试"

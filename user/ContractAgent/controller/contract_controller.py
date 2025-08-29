@@ -1,4 +1,5 @@
 import hashlib
+import tempfile
 import time
 
 from django.utils import timezone
@@ -11,19 +12,22 @@ from django.http import StreamingHttpResponse
 from django.http import JsonResponse
 import os
 import json
+import re
+
 
 # 导入权限装饰器
 from user.index.decorators.permission_decorators import require_permission, require_role
 
 # 导入ContractAgent服务
 from user.ContractAgent.service.agent_service import ContractAgent
-from user.ContractAgent.tools.pdf_ocr_tool import ContractRiskAnalyzer
+from user.ContractAgent.tools.pdf_ocr_tool import ContractRiskAnalyzer, PDFTextExtractor, PDFComparator
 from user.ContractAgent.service.agent_pipeline import run_contract_pipeline
 from user.ContractAgent.tools.llm_client import LLMClient, build_chat_messages
 from user.ContractAgent.tools.prompts import system_contract_analysis, llm_suggestion_prompt, llm_suggestion_for_one_risk_prompt
 from user.ContractAgent.models.history_model import ContractAssessmentSession
 
-
+import logging
+logger = logging.getLogger(__name__)
 
 
 
@@ -78,7 +82,187 @@ def get_time(request):
         'at': at,
         'cp': cp,
         'up': up,
-    })
+
+        })
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([AllowAny])
+def sessions(request):
+    """
+    - POST /contract/sessions/ : 创建会话，立刻返回 session_id
+    - GET  /contract/sessions/ : 获取会话列表（按 user_id 过滤）
+    """
+    try:
+        if request.method == 'POST':
+            # 创建会话
+            user_id = request.POST.get('user_id') or getattr(request.user, 'id', None) or 'anonymous'
+            session_title = request.POST.get('session_title') or request.data.get('session_title') if hasattr(request, 'data') else None
+            original_file_name = request.POST.get('original_file_name') or request.data.get('original_file_name') if hasattr(request, 'data') else None
+
+            sess = ContractAssessmentSession(
+                user_id=str(user_id),
+                session_title=session_title or None,
+                original_file_name=original_file_name or None,
+                status=ContractAssessmentSession.Status.COMPLETED,
+                session_data={"messages": [], "meta": {"type": "chat"}}
+            )
+            sess.save()
+
+            return Response({
+                "code": 200,
+                "message": "会话创建成功",
+                "data": {
+                    "session_id": str(sess.id),
+                    "session_title": sess.session_title,
+                    "created_at": sess.created_at,
+                }
+            }, status=status.HTTP_200_OK)
+
+        # GET: 列表
+        user_id = request.GET.get('user_id') or getattr(request.user, 'id', None) or 'anonymous'
+        qs = ContractAssessmentSession.objects.filter(user_id=str(user_id)).order_by('-created_at')
+
+        items = []
+        for s in qs[:200]:  # 限制最多200条，必要时做分页
+            msgs = (s.session_data or {}).get('messages', []) if isinstance(s.session_data, dict) else []
+            last_preview = (msgs[-1].get('content')[:120] if msgs and isinstance(msgs[-1], dict) else '')
+            items.append({
+                'session_id': str(s.id),
+                'session_title': s.session_title,
+                'status': s.status,
+                'created_at': s.created_at,
+                'updated_at': s.updated_at,
+                'message_count': len(msgs),
+                'last_message_preview': last_preview,
+            })
+
+        return Response({
+            'code': 200,
+            'message': '获取成功',
+            'data': items
+        }, status=status.HTTP_200_OK)
+    except Exception as e:
+        return Response({"code": 500, "message": f"服务器错误: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([AllowAny])
+def session_messages(request, session_id: str):
+    """GET /contract/sessions/{id}/messages/ 返回消息历史，支持分页（offset/limit）"""
+    try:
+        try:
+            sess = ContractAssessmentSession.objects.get(id=session_id)
+        except ContractAssessmentSession.DoesNotExist:
+            return Response({"code": 404, "message": "会话不存在"}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            offset = int(request.GET.get('offset', '0'))
+            limit = int(request.GET.get('limit', '200'))
+            if limit > 500:
+                limit = 500
+        except Exception:
+            offset, limit = 0, 200
+
+        messages_list = (sess.session_data or {}).get('messages', [])
+        slice_list = messages_list[offset: offset + limit]
+        return Response({
+            'code': 200,
+            'message': '获取成功',
+            'data': slice_list,
+            'paging': {'offset': offset, 'limit': limit, 'total': len(messages_list)}
+        }, status=status.HTTP_200_OK)
+    except Exception as e:
+        return Response({"code": 500, "message": f"服务器错误: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def compare_pdfs(request):
+    """
+    PDF文档比较接口
+
+    接收两个PDF文件，返回比较结果
+    """
+    try:
+        # 检查请求中是否包含文件
+        if 'file1' not in request.FILES or 'file2' not in request.FILES:
+            return Response({
+                "code": 400,
+                "message": "请提供两个PDF文件(file1和file2)"
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        file1 = request.FILES['file1']
+        file2 = request.FILES['file2']
+
+        # 检查文件类型
+        if not file1.name.lower().endswith('.pdf') or not file2.name.lower().endswith('.pdf'):
+            return Response({
+                "code": 400,
+                "message": "只支持PDF文件格式"
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # 创建临时文件保存上传的PDF
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as temp_file1:
+            for chunk in file1.chunks():
+                temp_file1.write(chunk)
+            temp_file1_path = temp_file1.name
+
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as temp_file2:
+            for chunk in file2.chunks():
+                temp_file2.write(chunk)
+            temp_file2_path = temp_file2.name
+
+        try:
+            # 初始化PDF提取器和比较器
+            extractor = PDFTextExtractor()
+            comparator = PDFComparator(extractor)
+
+            # 比较PDF文档
+            result = comparator.compare_pdfs(temp_file1_path, temp_file2_path)
+
+
+
+            # 清理临时文件
+            os.unlink(temp_file1_path)
+            os.unlink(temp_file2_path)
+
+            if result['success']:
+                return Response({
+                    "code": 200,
+                    "message": "PDF比较成功",
+                    "data": result
+                }, status=status.HTTP_200_OK)
+            else:
+                return Response({
+                    "code": 500,
+                    "message": "PDF比较失败",
+                    "error": result.get('error', '未知错误')
+                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        except Exception as e:
+            # 确保临时文件被清理
+            if os.path.exists(temp_file1_path):
+                os.unlink(temp_file1_path)
+            if os.path.exists(temp_file2_path):
+                os.unlink(temp_file2_path)
+
+            return Response({
+                "code": 500,
+                "message": f"处理PDF时发生错误: {str(e)}"
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": f"服务器内部错误: {str(e)}"
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+
+
 
 
 @api_view(['POST'])
@@ -93,8 +277,32 @@ def contract_chat_stream(request):
       - result: 最终整段回复
     """
     try:
-        session_id = request.POST.get('session_id') or request.data.get('session_id')
-        user_msg = request.POST.get('message') or request.data.get('message') or ''
+        raw_msg = request.POST.get('message') or (getattr(request, 'data', {}) or {}).get('message') or ''
+        session_id = request.POST.get('session_id') or (getattr(request, 'data', {}) or {}).get('session_id')
+
+        # 兼容从 message 中解析 session_id 的场景
+        extracted_sid = None
+        user_msg = raw_msg
+        if not session_id:
+            # 1) 尝试 message 为 JSON：{"session_id":"...","text":"..."}
+            try:
+                payload = json.loads(raw_msg) if isinstance(raw_msg, str) else None
+                if isinstance(payload, dict):
+                    extracted_sid = payload.get('session_id') or payload.get('sid')
+                    user_msg = payload.get('text') or payload.get('message') or ''
+            except Exception:
+                extracted_sid = None
+            # 2) 尝试正则从字符串中提取 UUID
+            if not extracted_sid and isinstance(raw_msg, str) and raw_msg:
+                m = re.search(r'session_id\"?\s*:\s*\"([0-9a-fA-F\-]{36})\"', raw_msg) or \
+                    re.search(r'\b([0-9a-fA-F]{8}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{4}\-[0-9a-fA-F]{12})\b', raw_msg)
+                if m:
+                    extracted_sid = m.group(1)
+                    try:
+                        user_msg = re.sub(re.escape(m.group(0)), '', raw_msg).strip()
+                    except Exception:
+                        user_msg = raw_msg
+            session_id = extracted_sid
 
         if not session_id:
             return Response({"code": 400, "message": "缺少 session_id"}, status=status.HTTP_400_BAD_REQUEST)
@@ -217,39 +425,39 @@ def analyze_contract(request):
     try:
         # 获取上传的PDF文件
         pdf_file = request.FILES.get('contract_file')
-        
+
         if not pdf_file:
             return Response({
                 "code": 400,
                 "message": "请上传合同PDF文件"
             }, status=status.HTTP_400_BAD_REQUEST)
-        
+
         # 检查文件类型
         if not pdf_file.name.lower().endswith('.pdf'):
             return Response({
                 "code": 400,
                 "message": "只支持PDF格式文件"
             }, status=status.HTTP_400_BAD_REQUEST)
-        
+
         # 保存文件到临时目录
         temp_dir = 'temp_contracts'
         os.makedirs(temp_dir, exist_ok=True)
         file_path = os.path.join(temp_dir, pdf_file.name)
-        
+
         with open(file_path, 'wb+') as destination:
             for chunk in pdf_file.chunks():
                 destination.write(chunk)
-        
+
         # 使用ContractRiskAnalyzer进行分析
         analyzer = ContractRiskAnalyzer()
         result = analyzer.analyze_contract_pdf(file_path)
-        
+
         # 清理临时文件
         try:
             os.remove(file_path)
         except:
             pass
-        
+
         if result['success']:
             return Response({
                 "code": 200,
@@ -261,7 +469,7 @@ def analyze_contract(request):
                 "code": 500,
                 "message": f"合同分析失败: {result['error']}"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-            
+
     except Exception as e:
         return Response({
             "code": 500,
@@ -283,34 +491,34 @@ def advanced_contract_analysis(request):
     try:
         # 获取上传的PDF文件
         pdf_file = request.FILES.get('contract_file')
-        
+
         if not pdf_file:
             return Response({
                 "code": 400,
                 "message": "请上传合同PDF文件"
             }, status=status.HTTP_400_BAD_REQUEST)
-        
+
         # 保存文件到临时目录
         temp_dir = 'temp_contracts'
         os.makedirs(temp_dir, exist_ok=True)
         file_path = os.path.join(temp_dir, pdf_file.name)
-        
+
         with open(file_path, 'wb+') as destination:
             for chunk in pdf_file.chunks():
                 destination.write(chunk)
-        
+
         # 使用优化的分析流程
         try:
             # 第一步：基础规则分析
             analyzer = ContractRiskAnalyzer()
             basic_result = analyzer.analyze_contract_pdf(file_path)
-            
+
             if not basic_result['success']:
                 return Response({
                     "code": 500,
                     "message": f"基础分析失败: {basic_result.get('error', '未知错误')}"
                 }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-            
+
             # 第二步：尝试高级分析（如果失败则回退到基础分析）
             try:
                 result = run_contract_pipeline(file_path, analysis_type='advanced')
@@ -320,19 +528,19 @@ def advanced_contract_analysis(request):
                 # 回退到基础分析
                 formatted_result = _format_risks(basic_result)
                 message = f"高级分析失败，使用基础分析结果: {str(e)}"
-            
+
             return Response({
                 "code": 200,
                 "message": message,
                 "data": formatted_result
             }, status=status.HTTP_200_OK)
-            
+
         except Exception as e:
             return Response({
                 "code": 500,
                 "message": f"分析过程出错: {str(e)}"
             }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        
+
     except Exception as e:
         return Response({
             "code": 500,
@@ -357,7 +565,7 @@ def get_analysis_history(request):
     """
     try:
         user_id = request.user.id
-        
+
         # 这里可以从数据库获取用户的分析历史
         # 暂时返回示例数据
         history_data = [
@@ -376,13 +584,13 @@ def get_analysis_history(request):
                 'risk_score': 25
             }
         ]
-        
+
         return Response({
             "code": 200,
             "message": "获取成功",
             "data": history_data
         }, status=status.HTTP_200_OK)
-        
+
     except Exception as e:
         return Response({
             "code": 500,
@@ -407,13 +615,163 @@ def get_analysis_statistics(request):
             'low_risk_contracts': 90,
             'average_risk_score': 35.5
         }
-        
+
         return Response({
             "code": 200,
             "message": "获取成功",
             "data": statistics
         }, status=status.HTTP_200_OK)
-        
+
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": f"服务器错误: {str(e)}"
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def advanced_contract_analysis(request):
+    """
+    高级合同分析接口（使用AI模型）
+    需要权限：合同分析 + 管理员角色
+    """
+    file_path = None
+
+    try:
+        # 获取上传的PDF文件
+        pdf_file = request.FILES.get('contract_file')
+
+        if not pdf_file:
+            return Response({
+                "code": 400,
+                "message": "请上传合同PDF文件"
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        # 保存文件到临时目录
+        temp_dir = 'temp_contracts'
+        os.makedirs(temp_dir, exist_ok=True)
+        file_path = os.path.join(temp_dir, pdf_file.name)
+
+        with open(file_path, 'wb+') as destination:
+            for chunk in pdf_file.chunks():
+                destination.write(chunk)
+
+        # 使用优化的分析流程
+        try:
+            # 第一步：基础规则分析
+            analyzer = ContractRiskAnalyzer()
+            basic_result = analyzer.analyze_contract_pdf(file_path)
+
+            if not basic_result['success']:
+                return Response({
+                    "code": 500,
+                    "message": f"基础分析失败: {basic_result.get('error', '未知错误')}"
+                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+            # 第二步：尝试高级分析（如果失败则回退到基础分析）
+            try:
+                result = run_contract_pipeline(file_path, analysis_type='advanced')
+                formatted_result = _format_risks(result)
+                message = "高级合同分析完成"
+            except Exception as e:
+                # 回退到基础分析
+                formatted_result = _format_risks(basic_result)
+                message = f"高级分析失败，使用基础分析结果: {str(e)}"
+
+            return Response({
+                "code": 200,
+                "message": message,
+                "data": formatted_result
+            }, status=status.HTTP_200_OK)
+
+        except Exception as e:
+            return Response({
+                "code": 500,
+                "message": f"分析过程出错: {str(e)}"
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": f"服务器错误: {str(e)}"
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    finally:
+        # 清理临时文件
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except:
+                pass
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+@require_permission('查看分析历史')
+def get_analysis_history(request):
+    """
+    获取用户的分析历史
+    需要权限：查看分析历史
+    """
+    try:
+        user_id = request.user.id
+
+        # 这里可以从数据库获取用户的分析历史
+        # 暂时返回示例数据
+        history_data = [
+            {
+                'id': 1,
+                'contract_name': '示例合同1.pdf',
+                'analysis_date': '2024-01-15',
+                'risk_level': 'medium',
+                'risk_score': 65
+            },
+            {
+                'id': 2,
+                'contract_name': '示例合同2.pdf',
+                'analysis_date': '2024-01-14',
+                'risk_level': 'low',
+                'risk_score': 25
+            }
+        ]
+
+        return Response({
+            "code": 200,
+            "message": "获取成功",
+            "data": history_data
+        }, status=status.HTTP_200_OK)
+
+    except Exception as e:
+        return Response({
+            "code": 500,
+            "message": f"服务器错误: {str(e)}"
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+@require_role('admin')
+def get_analysis_statistics(request):
+    """
+    获取分析统计信息（管理员功能）
+    需要权限：管理员角色
+    """
+    try:
+        # 这里可以统计所有用户的分析数据
+        statistics = {
+            'total_analyses': 150,
+            'high_risk_contracts': 15,
+            'medium_risk_contracts': 45,
+            'low_risk_contracts': 90,
+            'average_risk_score': 35.5
+        }
+
+        return Response({
+            "code": 200,
+            "message": "获取成功",
+            "data": statistics
+        }, status=status.HTTP_200_OK)
+
     except Exception as e:
         return Response({
             "code": 500,
@@ -425,40 +783,64 @@ def get_analysis_statistics(request):
 @permission_classes([AllowAny])
 def advanced_contract_analysis_stream(request):
     """
-    高级合同分析（流式SSE）
-    - event: message -> 大模型思考/分析过程的文本流
-    - event: result -> 最终结果JSON（与高级分析一致 data 格式）
+    自动分流（分析/对比）的流式SSE：
+    - event: message -> 进度/提示
+    - event: preview/preview_continue -> 仅分析分支用于预览大结果
+    - event: suggestion -> 仅分析分支逐条建议
+    - event: result -> 最终结果（增加 intent 字段）
     """
+    from user.ContractAgent.service.agent_pipeline import run_contract_auto_pipeline, detect_intent_label
+
     file_path = None
+    file_path2 = None
     session_instance = None
     user_id = request.POST.get('user_id', 'anonymous')
+    query = request.POST.get('query') or request.POST.get('message') or (getattr(request, 'data', {}) or {}).get('query') or ''
     started_at = timezone.now()
     try:
-        pdf_file = request.FILES.get('contract_file')
+        pdf_file = request.FILES.get('contract_file') or request.FILES.get('file1')
+        pdf_file2 = request.FILES.get('contract_file2') or request.FILES.get('file2')
 
         if not pdf_file:
             return Response({
                 "code": 400,
-                "message": "请上传合同PDF文件"
+                "message": "请至少上传第一份合同PDF文件"
             }, status=status.HTTP_400_BAD_REQUEST)
 
+        # 先本地判意图，加速且关键词优先
+        fast_intent = detect_intent_label(query)
 
-        # 创建会话记录
-        session_instance = ContractAssessmentSession(
-            user_id=user_id,
-            original_file_name=pdf_file.name,
-            status=ContractAssessmentSession.Status.PROCESSING,
-            session_data={},
-
-        )
-        session_instance.save()
+        # 复用已有会话或创建新会话
+        sid = request.POST.get('session_id') or (getattr(request, 'data', {}) or {}).get('session_id')
+        if sid:
+            try:
+                session_instance = ContractAssessmentSession.objects.get(id=sid)
+                session_instance.status = ContractAssessmentSession.Status.PROCESSING
+                if not session_instance.original_file_name:
+                    session_instance.original_file_name = pdf_file.name
+                session_instance.save()
+            except ContractAssessmentSession.DoesNotExist:
+                return Response({"code": 404, "message": "会话不存在"}, status=status.HTTP_404_NOT_FOUND)
+        else:
+            session_instance = ContractAssessmentSession(
+                user_id=user_id,
+                original_file_name=pdf_file.name,
+                status=ContractAssessmentSession.Status.PROCESSING,
+                session_data={},
+            )
+            session_instance.save()
 
         # 记录用户上传文件的操作
-        session_instance.add_message(
-            role='user',
-            content=f'上传合同文件: {pdf_file.name}',
-            context={'action': 'file_upload'}
-        )
+        session_instance.add_message('user', f'上传合同文件: {pdf_file.name}', context={'action': 'file_upload'})
+        if pdf_file2:
+            session_instance.add_message('user', f'上传第二份合同文件: {pdf_file2.name}', context={'action': 'file_upload_2'})
+
+        # 记录用户输入的 query/问题
+        if query:
+            try:
+                session_instance.add_message('user', f'用户问题: {query}', context={'action': 'query'})
+            except Exception:
+                pass
 
         temp_dir = 'temp_contracts'
         os.makedirs(temp_dir, exist_ok=True)
@@ -466,9 +848,13 @@ def advanced_contract_analysis_stream(request):
         with open(file_path, 'wb+') as destination:
             for chunk in pdf_file.chunks():
                 destination.write(chunk)
+        if pdf_file2:
+            file_path2 = os.path.join(temp_dir, pdf_file2.name)
+            with open(file_path2, 'wb+') as destination:
+                for chunk in pdf_file2.chunks():
+                    destination.write(chunk)
 
         def sse_event(event: str, data: str) -> str:
-            # 按行发送，兼容SSE
             lines = data.splitlines() or ['']
             payload = [f"event: {event}\n"]
             payload += [f"data: {line}\n" for line in lines]
@@ -476,181 +862,128 @@ def advanced_contract_analysis_stream(request):
             return ''.join(payload)
 
         def stream_generator():
-            nonlocal file_path
+            nonlocal file_path, file_path2
             success = False
-            risk_count_for_log = 0
             error_str_for_log = None
             try:
-                # 开始提示
-                start_msg = '开始执行合同分析...'
-                yield sse_event('message', start_msg)
-                session_instance.add_message('ai', start_msg)
+                yield sse_event('message', '开始自动分流处理...')
 
-                # 第一步：文本提取
-                extract_msg = '正在提取PDF文本内容...'
-                yield sse_event('message', extract_msg)
-                session_instance.add_message('ai', extract_msg)
+                # 先用快速意图，必要时再跑图
+                intent = fast_intent
+                auto = None
+                if intent == 'compare' and not file_path2:
+                    # 用户说对比但只传了一个文件，降级为分析
+                    intent = 'analyze'
+                if intent not in ('compare','analyze'):
+                    intent = 'analyze'
+                if intent == 'compare':
+                    # 直接做对比（不跑完整图，提速）
+                    comparator = PDFComparator(extractor=PDFTextExtractor())
+                    comparison = comparator.compare_pdfs(file_path, file_path2)
+                    auto = {'intent': 'compare', 'comparison': comparison}
+                else:
+                    # 再跑自动图以复用分析节点
+                    auto = run_contract_auto_pipeline(
+                        query=query or '',
+                        file_path=file_path,
+                        file_path2=file_path2,
+                        analysis_type='advanced',
+                        skip_suggestions=True,
+                        disable_merge=(str(request.GET.get('merge') or '').lower() in ('off', '0', 'false', 'no'))
+                    )
+                intent = (auto.get('intent') or intent or 'analyze').lower()
+                if intent == 'compare':
+                    yield sse_event('message', '检测为合同对比，将执行差异比较...')
+                    session_instance.add_message('ai', '检测为合同对比')
 
-                analyzer = ContractRiskAnalyzer()
-                text_result = analyzer.text_extractor.extract_text(file_path)
-                pages = text_result.get('pages', []) if isinstance(text_result, dict) else []
-                combined_text = "\n\n".join([p.get('text', '') for p in pages])[:4000]
+                    comparison = auto.get('comparison') or {}
+                    # 写入会话
+                    sdata = session_instance.session_data or {}
+                    sdata['comparison'] = comparison
+                    session_instance.session_data = sdata
+                    session_instance.session_title = (session_instance.session_title or f"{pdf_file.name} 对比报告")
+                    session_instance.status = ContractAssessmentSession.Status.COMPLETED
+                    session_instance.completed_at = timezone.localtime()
+                    session_instance.save()
 
-                extract_complete_msg = f'文本提取完成，共{len(pages)}页，总长度{len(combined_text)}字符'
-                yield sse_event('message', extract_complete_msg)
-                session_instance.add_message('ai', extract_complete_msg)
+                    final_payload = json.dumps({
+                        'code': 200,
+                        'intent': 'compare',
+                        'message': '合同对比完成',
+                        'data': comparison,
+                        'session_id': str(session_instance.id)
+                    }, ensure_ascii=False)
+                    yield sse_event('result', final_payload)
+                    success = True
+                else:
+                    # 分析分支：保留细粒度流式体验
+                    yield sse_event('message', '开始执行合同分析...')
+                    session_instance.add_message('ai', '开始执行合同分析...')
 
-                # 第二步：规则基础分析
-                basic_analysis_msg = '正在进行规则基础风险分析...'
-                yield sse_event('message', basic_analysis_msg)
-                session_instance.add_message('ai', basic_analysis_msg)
+                    # 提取文本
+                    yield sse_event('message', '正在提取PDF文本内容...')
+                    analyzer = ContractRiskAnalyzer()
+                    text_result = analyzer.text_extractor.extract_text(file_path)
+                    pages = text_result.get('pages', []) if isinstance(text_result, dict) else []
+                    combined_text = "\n\n".join([p.get('text', '') for p in pages])[:4000]
+                    yield sse_event('message', f'文本提取完成，共{len(pages)}页，总长度{len(combined_text)}字符')
 
-                basic = analyzer.analyze_contract_pdf(file_path)
-                basic_risks = basic.get('risks', [])
-
-                basic_complete_msg = f'规则分析完成，发现{len(basic_risks)}个风险点'
-                yield sse_event('message', basic_complete_msg)
-                session_instance.add_message('ai', basic_complete_msg)
-
-                # 第三步：调用 LangGraph 高级流水线
-                advanced_msg = '正在进行LangGraph高级智能分析...'
-                yield sse_event('message', advanced_msg)
-                session_instance.add_message('ai', advanced_msg)
-
-                try:
-                    # 先流式输出：风险识别阶段的思考过程
+                    # 风险识别思考流（流式输出）
                     try:
-                        think_msg = '开始风险识别思考流...'
-                        yield sse_event('message', think_msg)
-                        session_instance.add_message('ai', think_msg)
-
+                        yield sse_event('message', '开始风险识别思考流...')
                         think_client = LLMClient(log_prompts=False, max_tokens=1024, timeout=90, prefer_http=True)
                         think_user = (
-                                '请先用【思考】分步骤说明如何从合同文本中识别风险（关键特征、定位方法、判定标准等），'
-                                '随后会输出JSON，但本阶段仅需输出思考文本。\n\n合同文本（节选）：\n' + combined_text[:2000]
+                            '请先用【思考】分步骤说明如何从合同文本中识别风险（关键特征、定位方法、判定标准等），随后会输出JSON，但本阶段仅需输出思考文本。\n\n合同文本（节选）：\n' + combined_text[:2000]
                         )
-
-                        # 记录用户的思考请求
-                        session_instance.add_message('user', '请求风险识别思考')
-
                         think_messages = build_chat_messages(system_contract_analysis(), think_user)
-                        think_content = ""
                         for tchunk in think_client.chat_stream(think_messages):
-                            print("chunk:", repr(tchunk))
                             if not tchunk:
                                 continue
-                            think_content += str(tchunk)
                             yield sse_event('risk_think', str(tchunk))
-
-                        # 记录AI的思考回复
-                        session_instance.add_message('ai', think_content, analysis={'type': 'risk_thinking'})
-
-                        think_end_msg = '风险识别思考流结束'
-                        yield sse_event('message', think_end_msg)
-                        session_instance.add_message('ai', think_end_msg)
+                        yield sse_event('message', '风险识别思考流结束')
                     except Exception as te:
-                        error_msg = f'[提示] 风险识别思考流异常: {str(te)}，已跳过'
-                        yield sse_event('message', error_msg)
-                        session_instance.add_message('ai', error_msg, analysis={'error': str(te)})
+                        yield sse_event('message', f'[提示] 风险识别思考流异常: {str(te)}，已跳过')
 
-                    # 始终开启逐条建议生成
-                    suggest_msg = '将为每条风险生成建议（已默认开启）...'
-                    yield sse_event('message', suggest_msg)
-                    session_instance.add_message('ai', suggest_msg)
-
-                    # 先不生成建议，尽快得到risks返回
+                    # LangGraph 高级流水线（仅 risks，不含建议，后续逐条生成）
                     advanced_result = run_contract_pipeline(
                         file_path,
                         analysis_type='advanced',
                         skip_suggestions=True,
                         disable_merge=(str(request.GET.get('merge') or '').lower() in ('off', '0', 'false', 'no'))
                     )
-
-                    # 记录高级分析结果
-                    try:
-                        risk_count_msg = f"LangGraph高级结果风险数量: {len((advanced_result or {}).get('risks', []))}"
-                        yield sse_event('message', risk_count_msg)
-                        session_instance.add_message('ai', risk_count_msg)
-                    except Exception:
-                        pass
-
                     formatted = _format_risks(advanced_result)
-                    # 若高级流水线产出为空，则回退到基础分析结果，保证有risks
-                    if not formatted.get('risks'):
-                        fallback_msg = '[提示] 高级流水线返回为空，使用规则分析结果作为兜底'
-                        yield sse_event('message', fallback_msg)
-                        session_instance.add_message('ai', fallback_msg)
-                        formatted = _format_risks(basic)
-                except Exception as e:
-                    warning_msg = f'[警告] 高级流水线异常: {str(e)}，回退到规则分析结果'
-                    yield sse_event('message', warning_msg)
-                    session_instance.add_message('ai', warning_msg, analysis={'error': str(e)})
-                    formatted = _format_risks(basic)
 
-                # 调试：报告最终返回风险数量
-                try:
-                    final_risk_msg = f"最终返回风险数量: {len(formatted.get('risks', []))}"
-                    yield sse_event('message', final_risk_msg)
-                    session_instance.add_message('ai', final_risk_msg)
-                except Exception:
-                    pass
+                    final_payload = json.dumps({
+                        'code': 200,
+                        'intent': 'analyze',
+                        'message': '高级合同分析完成',
+                        'data': formatted,
+                        'session_id': str(session_instance.id)
+                    }, ensure_ascii=False)
 
-                final_payload = json.dumps({
-                    'code': 200,
-                    'message': '高级合同分析完成',
-                    'data': formatted,
-                    'session_id': str(session_instance.id)
-                }, ensure_ascii=False)
+                    # 预览/分片
+                    if len(final_payload) > 8000:
+                        yield sse_event('message', '分析结果较大，分片预览...')
+                        chunk_size = 4000
+                        for i in range(0, len(final_payload), chunk_size):
+                            chunk = final_payload[i:i + chunk_size]
+                            yield sse_event('preview' if i == 0 else 'preview_continue', chunk)
+                    else:
+                        yield sse_event('preview', final_payload)
 
-                completion_msg = '分析完成，准备输出结果...'
-                yield sse_event('message', completion_msg)
-                session_instance.add_message('ai', completion_msg)
-
-                # 为避免部分客户端在收到 result 后主动结束连接：
-                # 这里改为预览事件 preview，最终 result 将在建议生成完成后统一发送
-                if len(final_payload) > 8000:
-                    large_msg = '分析结果较大，正在分批发送预览...'
-                    yield sse_event('message', large_msg)
-                    session_instance.add_message('ai', large_msg)
-
-                    chunk_size = 4000
-                    for i in range(0, len(final_payload), chunk_size):
-                        chunk = final_payload[i:i + chunk_size]
-                        if i == 0:
-                            yield sse_event('preview', chunk)
-                        else:
-                            yield sse_event('preview_continue', chunk)
-                else:
-                    yield sse_event('preview', final_payload)
-
-                # 逐条流式推送建议，并在最后推送带建议的最终结果
-                if True:
+                    # 逐条建议（与原逻辑一致）
                     try:
-                        suggest_start_msg = '开始逐条生成建议...'
-                        yield sse_event('message', suggest_start_msg)
-                        session_instance.add_message('ai', suggest_start_msg)
-
+                        yield sse_event('message', '开始逐条生成建议...')
                         client = LLMClient(log_prompts=False, max_tokens=768, timeout=120, prefer_http=True)
                         risks_list = list(formatted.get('risks', []))
-                        suggestion_sent_idx = set()
-
                         for idx, item in enumerate(risks_list):
                             risk_desc = item.get('desc') or ''
                             risk_text = item.get('text') or ''
-
-                            # 记录用户的风险描述（作为对话上下文）
-                            session_instance.add_message(
-                                'user',
-                                f"请为风险 '{risk_desc[:50]}{'...' if len(risk_desc) > 50 else ''}' 生成改进建议",
-                                context={'risk_index': idx, 'risk_desc': risk_desc}
-                            )
-
                             messages = build_chat_messages(
                                 system_contract_analysis(),
                                 llm_suggestion_for_one_risk_prompt(risk_desc, risk_text, combined_text)
                             )
                             suggestion = ''
-                            # 重试最多2次
                             for attempt in range(2):
                                 try:
                                     resp = client.chat(messages)
@@ -661,159 +994,52 @@ def advanced_contract_analysis_stream(request):
                                 if suggestion:
                                     break
                                 time.sleep(0.3)
-
                             if not suggestion:
-                                suggestion = (
-                                    f"修改方向：依据风险'{(risk_desc or '')[:20]}'补充量化标准/权责/期限。\n"
-                                    f"示例条款：围绕‘{(risk_text or '相关条款')[:12]}’明确参数、流程与责任分担。\n"
-                                    f"控制点：设置验收与违约联动、复核/通知流程。"
-                                )
-
+                                suggestion = '修改方向：细化权责与量化指标；示例条款：明确参数/流程；控制点：设验收与违约联动。'
                             item['suggestion'] = suggestion
-                            incremental = json.dumps({'index': idx, 'suggestion': suggestion}, ensure_ascii=False)
-                            yield sse_event('suggestion', incremental)
+                            yield sse_event('suggestion', json.dumps({'index': idx, 'suggestion': suggestion}, ensure_ascii=False))
 
-                            # 记录AI的建议回复
-                            session_instance.add_message(
-                                'ai',
-                                suggestion,
-                                analysis={
-                                    'type': 'risk_suggestion',
-                                    'risk_index': idx,
-                                    'risk_desc': risk_desc
-                                }
-                            )
+                        # 写入会话
+                        sdata = session_instance.session_data or {}
+                        sdata['analysis_result'] = {
+                            'code': 200,
+                            'message': '高级合同分析完成',
+                            'data': {'risks': risks_list}
+                        }
+                        session_instance.session_data = sdata
+                        session_instance.session_title = f"{pdf_file.name} - 高级分析报告"
+                        session_instance.status = ContractAssessmentSession.Status.COMPLETED
+                        session_instance.completed_at = timezone.localtime()
+                        session_instance.save()
 
-                            try:
-                                suggestion_sent_idx.add(idx)
-                            except Exception:
-                                pass
-
-                        # 推送带建议的最终结果（确保每条都有建议）
-                        for i, it in enumerate(risks_list):
-                            if not it.get('suggestion'):
-                                it['suggestion'] = '修改方向：细化权责与量化指标；示例条款：明确参数/流程；控制点：设验收与违约联动。'
-                            # 如该index未推送过suggestion事件，则补发一次，保证前端计数一致
-                            if i not in suggestion_sent_idx:
-                                try:
-                                    incremental = json.dumps({'index': i, 'suggestion': it['suggestion']},
-                                                             ensure_ascii=False)
-                                    yield sse_event('suggestion', incremental)
-
-                                    # 记录补发的建议
-                                    session_instance.add_message(
-                                        'ai',
-                                        it['suggestion'],
-                                        analysis={
-                                            'type': 'risk_suggestion',
-                                            'risk_index': i,
-                                            'risk_desc': it.get('desc', '')
-                                        }
-                                    )
-
-                                    suggestion_sent_idx.add(i)
-                                except Exception:
-                                    pass
-
-                        if session_instance:
-                            session_data = {
-                                "analysis_info": {
-                                    "file_name": pdf_file.name,
-                                    "analysis_type": "advanced",
-                                    "analysis_time": timezone.localtime().isoformat(),
-                                    "total_pages": len(pages),
-                                    "text_length": len(combined_text),
-                                    "total_risks": len(risks_list)
-                                },
-                                "analysis_result": {
-                                    "code": 200,
-                                    "message": "高级合同分析完成",
-                                    "data": {
-                                        "risks": risks_list  # 这是包含所有风险和建议的完整列表
-                                    }
-                                },
-                                "processing_steps": [
-                                    {
-                                        "step": "text_extraction",
-                                        "status": "completed",
-                                        "pages_extracted": len(pages)
-                                    },
-                                    {
-                                        "step": "basic_analysis",
-                                        "status": "completed",
-                                        "risks_found": len(basic_risks)
-                                    },
-                                    {
-                                        "step": "advanced_analysis",
-                                        "status": "completed"
-                                    },
-                                    {
-                                        "step": "suggestion_generation",
-                                        "status": "completed",
-                                        "suggestions_generated": len(risks_list)
-                                    }
-                                ]
-                            }
-
-                            session_instance.session_data = session_data
-                            session_instance.session_title = f"{pdf_file.name} - 高级分析报告"
-                            session_instance.status = ContractAssessmentSession.Status.COMPLETED
-                            session_instance.completed_at = timezone.localtime()
-                            session_instance.save()
-
+                        # 最终 result
                         final_with_sugg = json.dumps({
                             'code': 200,
+                            'intent': 'analyze',
                             'message': '高级合同分析完成',
                             'data': {'risks': risks_list},
                             'session_id': str(session_instance.id)
                         }, ensure_ascii=False)
-
                         yield sse_event('result', final_with_sugg)
-                        yield sse_event('result_end', 'true')
-
-                        # 记录最终结果
-                        session_instance.add_message(
-                            'ai',
-                            '分析已完成，生成最终报告',
-                            analysis={'type': 'final_result', 'risk_count': len(risks_list)}
-                        )
                         success = True
-                        risk_count_for_log = len(risks_list)
                     except Exception as e:
-                        error_msg = f'[警告] 生成建议时出现问题: {str(e)}'
-                        yield sse_event('message', error_msg)
-                        session_instance.add_message('ai', error_msg, analysis={'error': str(e)})
+                        yield sse_event('message', f'[警告] 生成建议时出现问题: {str(e)}')
 
             except Exception as e:
-                # 发送错误信息
-                error_payload = json.dumps({
-                    'code': 500,
-                    'message': f'分析过程中出现错误: {str(e)}',
-                    'data': {'risks': []}
-                }, ensure_ascii=False)
-                yield sse_event('result', error_payload)
-
-                # 记录错误信息
-                if session_instance:
-                    session_instance.add_message('ai', f'分析失败: {str(e)}', analysis={'error': str(e)})
-                    session_instance.status = ContractAssessmentSession.Status.FAILED
-                    session_instance.session_data = {
-                        "error": str(e),
-                        "timestamp": timezone.localtime().isoformat()
-                    }
-                    session_instance.save()
                 error_str_for_log = str(e)
+                yield sse_event('result', json.dumps({'code': 500, 'message': f'处理出错: {str(e)}', 'data': {}}, ensure_ascii=False))
             finally:
                 # 清理临时文件
-                if file_path and os.path.exists(file_path):
-                    try:
-                        os.remove(file_path)
-                    except Exception:
-                        pass
-                # 无论成功失败都写一条通用日志，并累加使用次数
+                for p in [file_path, file_path2]:
+                    if p and os.path.exists(p):
+                        try:
+                            os.remove(p)
+                        except Exception:
+                            pass
+                # 记录历史与使用次数
                 try:
                     status_code = 200 if success else 500
-                    response_data = {'risk_count': risk_count_for_log} if success else {'error': error_str_for_log or 'unknown'}
+                    response_data = {'intent': intent} if success else {'error': error_str_for_log or 'unknown'}
                     history_id = ContractAgent.record_api_history(
                         request=request,
                         api_code='contract.advanced_analysis.stream',
@@ -833,6 +1059,25 @@ def advanced_contract_analysis_stream(request):
                         )
                 except Exception:
                     pass
+
+        response = StreamingHttpResponse(stream_generator(), content_type='text/event-stream')
+        response['Cache-Control'] = 'no-cache'
+        response['X-Accel-Buffering'] = 'no'
+        return response
+
+    except Exception as e:
+        for p in [file_path, file_path2]:
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+        if session_instance:
+            session_instance.add_message('ai', f'服务器错误: {str(e)}', analysis={'error': str(e)})
+            session_instance.status = ContractAssessmentSession.Status.FAILED
+            session_instance.session_data = {"error": str(e), "timestamp": timezone.localtime().isoformat()}
+            session_instance.save()
+        return Response({"code": 500, "message": f"服务器错误: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
         response = StreamingHttpResponse(stream_generator(), content_type='text/event-stream')
         response['Cache-Control'] = 'no-cache'
@@ -860,5 +1105,3 @@ def advanced_contract_analysis_stream(request):
             "code": 500,
             "message": f"服务器错误: {str(e)}"
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-
