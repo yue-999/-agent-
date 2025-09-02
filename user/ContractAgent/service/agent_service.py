@@ -9,7 +9,8 @@ from user.index.pojo.history import ApiCallHistory
 from user.index.pojo.agent import AgentUsage, SessionApiHistory
 from user.index.pojo.permissionModels import ApiResource
 from django.utils import timezone
-
+from datetime import datetime
+import pytz
 
 class ContractAgent:
 
@@ -108,6 +109,7 @@ class ContractAgent:
         except Exception as e:
             logging.getLogger(__name__).warning("increment usage failed: %s", e)
 
+
     # 记录一条通用 API 调用历史，返回其ID
     @classmethod
     def record_api_history(
@@ -141,6 +143,9 @@ class ContractAgent:
 
             started_at = started_at or timezone.now().strftime('%Y-%m-%d-%H-%M')
             finished_at = finished_at or timezone.now().strftime('%Y-%m-%d-%H-%M')
+            tz = pytz.timezone('Asia/Shanghai')
+            started_at = started_at or datetime.now(tz)
+            finished_at = finished_at or datetime.now(tz)
             duration_ms = int((finished_at - started_at).total_seconds() * 1000)
 
             try:
@@ -175,7 +180,7 @@ class ContractAgent:
                 user_agent=user_agent,
                 request_duration=duration_ms,
                 invoker_user_id=int(user_id) if str(user_id).isdigit() else None,
-                created_at=finished_at,
+                created_at=finished_at.strftime('%Y-%m-%d-%H-%M'),
             )
             logger.info("record_api_history ok: id=%s", getattr(history, 'id', None))
             return int(history.id)

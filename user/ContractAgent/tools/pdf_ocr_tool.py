@@ -299,11 +299,11 @@ class PDFTextExtractor:
         if PDFPLUMBER_AVAILABLE:
             self.extractors.append(('pdfplumber', self._extract_with_pdfplumber))
 
-        if PYMUPDF_AVAILABLE:
-            self.extractors.append(('pymupdf', self._extract_with_pymupdf))
-
-        if PDFMINER_AVAILABLE:
-            self.extractors.append(('pdfminer', self._extract_with_pdfminer))
+        # if PYMUPDF_AVAILABLE:
+        #     self.extractors.append(('pymupdf', self._extract_with_pymupdf))
+        #
+        # if PDFMINER_AVAILABLE:
+        #     self.extractors.append(('pdfminer', self._extract_with_pdfminer))
 
     def extract_text(self, pdf_path: str) -> Dict:
         """
@@ -439,6 +439,18 @@ class PDFComparator:
         pages1 = result1['pages']
         pages2 = result2['pages']
 
+        # 准备每页的规范化预览，便于前端按页渲染
+        max_pages = max(len(pages1), len(pages2))
+        normalized_pages = []
+        for i in range(max_pages):
+            t1 = pages1[i].get('text', '') if i < len(pages1) else ''
+            t2 = pages2[i].get('text', '') if i < len(pages2) else ''
+            normalized_pages.append({
+                'page': i + 1,
+                'pdf1': re.sub(r'\s+', ' ', t1 or '').strip(),
+                'pdf2': re.sub(r'\s+', ' ', t2 or '').strip(),
+            })
+
         # 比较文档
         comparison_result = self._compare_pages(pages1, pages2)
 
@@ -446,12 +458,14 @@ class PDFComparator:
             'success': True,
             'pdf1_page_count': len(pages1),
             'pdf2_page_count': len(pages2),
-            'comparison': comparison_result
+            'comparison': comparison_result,
+
+            'normalized_pages': normalized_pages,
         }
 
     def _compare_pages(self, pages1: List[Dict], pages2: List[Dict]) -> Dict:
         """
-        比较两个PDF的页面内容
+        比较两个PDF的页面内容（返回的 changes 附带 pos1/pos2、行列，以及供前端直观渲染的规范化片段）
 
         Args:
             pages1: 第一个PDF的页面列表
@@ -520,58 +534,58 @@ class PDFComparator:
         Returns:
             List[Dict]: 差异列表，包含差异类型、内容和位置信息
         """
-        # 移除所有空格和换行符，只比较实质内容
-        clean_text1 = re.sub(r'\s+', '', text1)
-        clean_text2 = re.sub(r'\s+', '', text2)
+        # 直接基于原始文本进行 diff（不做空白归一化）
+        def line_col(s: str, pos: int) -> tuple:
+            line = s.count('\n', 0, pos) + 1
+            last_nl = s.rfind('\n', 0, pos)
+            col = pos - (last_nl + 1) if last_nl != -1 else pos + 1
+            return line, col
 
-        # 如果清理后的文本相同，则认为没有实质性差异
-        if clean_text1 == clean_text2:
-            return []
-
-        # 使用difflib进行字符级别的比较
         matcher = difflib.SequenceMatcher(None, text1, text2)
-        changes = []
+        changes: List[Dict] = []
 
         for opcode, i1, i2, j1, j2 in matcher.get_opcodes():
             if opcode == 'replace':
-                # 替换操作
                 old_text = text1[i1:i2]
                 new_text = text2[j1:j2]
-
-                # 检查是否是纯空格差异
-                if re.sub(r'\s+', '', old_text) == re.sub(r'\s+', '', new_text):
-                    continue
-
+                l1, c1 = line_col(text1, i1)
+                l2, c2 = line_col(text2, j1)
                 changes.append({
                     'type': 'replaced',
-                    'position': i1,
+                    'position': i1,  # 兼容旧字段：基于 text1 的0基坐标
+                    'pos1': i1,
+                    'pos2': j1,
+                    'line1': l1,
+                    'col1': c1,
+                    'line2': l2,
+                    'col2': c2,
                     'old_content': old_text,
                     'new_content': new_text
                 })
             elif opcode == 'delete':
-                # 删除操作
                 deleted_text = text1[i1:i2]
-
-                # 检查是否是纯空格
-                if re.sub(r'\s+', '', deleted_text) == '':
-                    continue
-
+                l1, c1 = line_col(text1, i1)
                 changes.append({
                     'type': 'removed',
                     'position': i1,
+                    'pos1': i1,
+                    'line1': l1,
+                    'col1': c1,
                     'content': deleted_text
                 })
             elif opcode == 'insert':
-                # 插入操作
                 inserted_text = text2[j1:j2]
-
-                # 检查是否是纯空格
-                if re.sub(r'\s+', '', inserted_text) == '':
-                    continue
-
+                l1, c1 = line_col(text1, i1)
+                l2, c2 = line_col(text2, j1)
                 changes.append({
                     'type': 'added',
-                    'position': i1,  # 使用原始文本中的位置
+                    'position': i1,  # 兼容旧字段：text1 的插入参照点
+                    'pos1': i1,
+                    'pos2': j1,
+                    'line1': l1,
+                    'col1': c1,
+                    'line2': l2,
+                    'col2': c2,
                     'content': inserted_text
                 })
 
