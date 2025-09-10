@@ -4,7 +4,7 @@ from .views import (
     PurchaseOrderDetailView, PurchaseReturnOrderDetailView,
     supplier_list, product_list, purchase_order_for_return_list,
     purchase_order_detail_for_return, create_purchase_order,
-    create_purchase_return_order,
+    create_purchase_return_order, approve_purchase_order, approve_purchase_return_order, process_query,
     # 采购推荐助手API
     create_conversation, get_conversation_history, get_user_conversations,
     create_message, process_query
@@ -24,7 +24,10 @@ urlpatterns = [
          name='purchase-order-for-return-detail'),
     path('create-purchase-order/', create_purchase_order, name='create-purchase-order'),
     path('create-purchase-return-order/', create_purchase_return_order, name='create-purchase-return-order'),
-    
+    path('purchase-orders/<str:order_number>/approve/', approve_purchase_order, name='approve-purchase-order'),
+    path('purchase-return-orders/<str:return_order_number>/approve/', approve_purchase_return_order,
+         name='approve-purchase-return-order'),
+
     # 采购推荐助手API
     path('assistant/conversations/', create_conversation, name='create-conversation'),
     path('assistant/conversations/<str:session_id>/', get_conversation_history, name='get-conversation-history'),

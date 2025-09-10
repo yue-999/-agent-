@@ -17,7 +17,7 @@ class Supplier(models.Model):
     class Meta:
         verbose_name = "供应商信息"
         verbose_name_plural = verbose_name
-        db_table = "supplier"
+        db_table = "suppliers"
 
     def __str__(self):
         return self.supplier_name
@@ -33,7 +33,7 @@ class Product(models.Model):
     class Meta:
         verbose_name = "商品信息"
         verbose_name_plural = verbose_name
-        db_table = "product"
+        db_table = "products"
 
     def __str__(self):
         return self.product_name
@@ -50,6 +50,7 @@ class PurchaseOrder(models.Model):
         ("received", "待收货"),
         ("completed", "已完成"),
         ("cancelled", "已取消"),
+        ("rejected", "审核未通过"),
     )
     order_number = models.CharField(max_length=50, verbose_name="采购订单号", unique=True)
     supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, verbose_name="供应商")
@@ -62,7 +63,7 @@ class PurchaseOrder(models.Model):
     class Meta:
         verbose_name = "采购订单"
         verbose_name_plural = verbose_name
-        db_table = "purchase_order"
+        db_table = "purchase_orders"
 
     def __str__(self):
         return self.order_number
@@ -195,11 +196,13 @@ class PurchaseReturnOrder(models.Model):
         ("shipped", "待出库"),
         ("completed", "已完成"),
         ("cancelled", "已取消"),
+        ("rejected", "审核未通过"),
     )
     return_order_number = models.CharField(max_length=50, verbose_name="采购退货单号", unique=True)
     purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, verbose_name="关联采购订单")
     warehouse = models.CharField(max_length=50, verbose_name="退货仓库")
     create_time = models.DateTimeField(default=timezone.now, verbose_name="创建时间")
+    expected_return_time = models.DateTimeField(verbose_name="预计退货时间", null=True, blank=True)
     created_by = models.ForeignKey(CustomUser, on_delete=models.PROTECT, verbose_name="创建人", related_name="purchase_return_orders")
     status = models.CharField(max_length=20, choices=RETURN_STATUS_CHOICES, default="draft", verbose_name="单据状态")
     return_amount = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="退货金额", blank=True, null=True)
@@ -208,7 +211,7 @@ class PurchaseReturnOrder(models.Model):
     class Meta:
         verbose_name = "采购退货单"
         verbose_name_plural = verbose_name
-        db_table = "purchase_return_order"
+        db_table = "purchase_return_orders"
 
     def __str__(self):
         return self.return_order_number
