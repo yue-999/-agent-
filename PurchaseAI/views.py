@@ -20,7 +20,8 @@ from .serializers import (
     PurchaseOrderListSerializer, PurchaseReturnOrderListSerializer,
     PurchaseOrderDetailSerializer, PurchaseReturnOrderDetailSerializer,
     SupplierSerializer, ProductSerializer, PurchaseOrderForReturnSerializer,
-    PurchaseOrderCreateSerializer, PurchaseReturnOrderCreateSerializer, PurchaseApprovalSerializer, PurchaseReturnApprovalSerializer
+    PurchaseOrderCreateSerializer, PurchaseReturnOrderCreateSerializer, PurchaseApprovalSerializer,
+    PurchaseReturnApprovalSerializer
 )
 
 load_dotenv()
@@ -229,6 +230,7 @@ class ProcurementState(TypedDict):
     intent: Literal["query_db", "create_order", "other"]  # 用户意图
     db_result: str | None
     exec_result: str | None
+    ai_result: str | None
     web_result: str | None
     purchase_order: dict | None
 
@@ -271,6 +273,7 @@ def classify_intent(state: ProcurementState):
 def query_db(state: ProcurementState):
     """根据自然语言生成并执行SQL，返回数据库结果"""
     sql_str = ""
+    ai_result = ""
     db = SQLDatabase.from_uri(
         'mysql+pymysql://kuaikuai:123456@192.168.100.147:3306/company_info_db'
     )
@@ -301,11 +304,11 @@ def query_db(state: ProcurementState):
 
         # 3. 执行 SQL
         result = db.run(sql_str)
-
+        ai_result = model.invoke(f"请根据数据库返回的信息{sql_str}，以及用户的请求信息{state['query']}，总结一个分析结果").content
     except Exception as e:
         result = {"error": f"查询失败: {str(e)}"}
 
-    return {"db_result": sql_str, "exec_result": result}
+    return {"db_result": sql_str, "exec_result": result, "ai_result": ai_result}
 
 
 def web_search(state: ProcurementState):
@@ -323,7 +326,7 @@ def create_order(state: ProcurementState):
     prompt = f"""
     你是采购助手，根据以下信息生成采购订单 JSON。
     用户需求: {state['query']}
-    数据库结果: {state['db_result']}
+    数据库结果: {state['ai_result']}
     联网结果: {state['web_result']}
 
     返回 JSON，字段结构必须是：
@@ -488,9 +491,27 @@ def process_query(request):
                 role='user',
                 content=query
             )
-            # 调用示例
+            
+            # 获取历史会话消息作为上下文（限制最近10条，避免上下文过长）
+            history_messages = ConversationMessage.objects.filter(
+                session=session
+            ).order_by('created_at')[:10]
+            
+            # 构建上下文字符串
+            context = """
+            以下是当前会话的历史消息记录，请在回复时考虑这些上下文信息：
+            """
+            for message in history_messages:
+                if message.role == 'user':
+                    context += f"\n用户: {message.content}"
+                else:
+                    context += f"\n助手: {message.content}"
+            
+            # 调用代理，将会话历史作为上下文传递
             config = {"configurable": {"thread_id": session_id}}
-            response = procurement_agent.invoke({"query": query}, config=config)
+            # 将上下文添加到查询中
+            query_with_context = f"{context}\n\n现在用户的新问题是: {query}"
+            response = procurement_agent.invoke({"query": query_with_context}, config=config)
             # print(result["purchase_order"])
             # 处理查询
             # response = procurement_assistant.process_user_query(session_id, query)
