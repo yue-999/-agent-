@@ -286,11 +286,15 @@ def process_query(request):
                 role='user',
                 content=query
             )
-
-            
+            # 获取历史用户消息（只取用户的 query）
+            history_messages = list(
+                ConversationMessage.objects.filter(session=session, role='user')
+                .order_by('created_at')
+                .values_list('content', flat=True)
+            )
             # 调用代理，将会话历史作为上下文传递
             config = {"configurable": {"thread_id": session_id}}
-            response = procurement_agent.invoke({"query": query}, config=config)
+            response = procurement_agent.invoke({"query": query, "history": history_messages}, config=config)
             # 保存助手回复
             assistant_message = ConversationMessage.objects.create(
                 session=session,

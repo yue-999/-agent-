@@ -9,8 +9,10 @@ import json
 import re
 from typing import Literal, TypedDict
 from langchain.chains.sql_database.query import create_sql_query_chain
+from langchain.memory import ConversationBufferMemory
 from langchain_community.utilities import SQLDatabase
 from langchain_deepseek import ChatDeepSeek
+from langchain_openai import ChatOpenAI
 from langchain_tavily import TavilySearch
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.constants import END
@@ -20,6 +22,7 @@ from langgraph.graph import StateGraph
 # ========== 定义状态 ==========
 class ProcurementState(TypedDict):
     query: str
+    history: list[str]  # 传入用户历史 query
     intent: Literal["query_db", "create_order", "update_order", "other"]  # 用户意图
     db_result: str | None
     exec_result: str | None
@@ -31,14 +34,17 @@ class ProcurementState(TypedDict):
 # ========== 定义节点 ==========
 def classify_intent(state: ProcurementState):
     """根据用户输入判断意图"""
+    history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
     prompt = f"""
     你是采购助手，请判断用户需求属于哪类：
     - 如果用户想要查数据库里的供应商/商品/订单 → 输出 "query_db"
     - 如果用户想要下单/生成采购订单 → 输出 "create_order"
     - 如果用户想要修改采购订单 → 输出 "update_order"
     - 其他情况 → 输出 "other"
-
+    以下是用户之前的提问历史：
+    {history_text}
     用户输入: {state['query']}
+    请判断用户需求属于哪类：
     只返回一个标签。
     """
     result = model.invoke(prompt).content.strip().lower()
@@ -61,8 +67,7 @@ def query_db(state: ProcurementState):
         'mysql+pymysql://kuaikuai:123456@192.168.100.147:3306/company_info_db'
     )
     chain = create_sql_query_chain(llm=model, db=db)
-    query = model.invoke(f"请根据用户需求生成SQL查询需求，要求简单明了。：{state['query']}").content
-
+    history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
     user_question = f"""
         请基于数据库中已有的表结构，生成一个SQL查询语句：
         1. 必须返回所有字段，使用 `SELECT *`。
@@ -71,7 +76,8 @@ def query_db(state: ProcurementState):
         4. 只输出 SQL 语句本身，不要附加说明，也不要加 ```sql ``` 包裹。
         5. 当请求是创建订单时只查询是否有相关商品。
         6. 当请求是修改订单时，需要完整查询该订单有关联的商品信息。
-
+        以下是用户之前的提问历史：
+        {history_text}
         创建和修改订单需要用到的信息有：
         {{
             "order_number": "",
@@ -106,7 +112,7 @@ def query_db(state: ProcurementState):
             "total_amount": ""
         }}
         
-        查询需求：{query}
+        查询需求：{state['query']}
         """
 
     try:
@@ -133,20 +139,23 @@ def query_db(state: ProcurementState):
 
 def web_search(state: ProcurementState):
     """联网搜索商品信息"""
+    history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
     query = model.invoke(
-        f"请根据用户需求生成联网搜索的关键词，简短（不超过100字）且包含主要商品名称：{state['query']}").content
+        f"请根据用户需求生成联网搜索的关键词，用户的历史提问历史为：{history_text}，简短（不超过100字）且包含主要商品名称：{state['query']}").content
     results = search_tool.invoke({"query": query})
     return {"web_result": str(results)}
 
 
 def create_order(state: ProcurementState):
     """生成采购订单"""
+    history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
     prompt = f"""
     你是采购助手，根据以下信息生成采购订单 JSON。并更新创建时间和期望到达时间。
+    用户的历史提问历史为：{history_text}
     用户需求: {state['query']}
     数据库结果: {state['exec_result']}
     联网结果: {state['web_result']}
-
+    
     返回新订单的 JSON，字段结构必须填写满所有字段，填入的字段要符合Json格式，若历史订单没有相关商品信息，则采用联网结果填入：
     {{
       "order_number": "",
@@ -196,8 +205,10 @@ def create_order(state: ProcurementState):
 
 def update_order(state: ProcurementState):
     """修改采购订单"""
+    history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
     prompt = f"""
     你是采购助手，根据以下信息修改采购订单 JSON。必须根据原订单信息更改，根据用户需求生成新订单，并更新create_time和expected_arrival_time字段。
+    用户的历史提问历史为：{history_text}
     用户需求: {state['query']}
     数据库结果: {state['exec_result']}
 
@@ -253,13 +264,17 @@ def chat_bot(state: ProcurementState):
     """
     采购助手
     """
-    message = """
+    history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
+    message = f"""
     您好，我是智能采购助手，我可以帮助您查询商品信息、下单、修改订单等。
     您可以直接向我咨询商品信息，我会根据您的需求查询数据库。
     您也可以直接向我咨询下单信息，我会根据您的需求查询数据库。
     您也可以直接向我咨询修改订单信息，我会根据您的需求查询数据库。
+    下面是用户的历史提问历史为：{history_text}
+    用户需求: {state['query']}
     """
-    return {"ai_result": message}
+    message = model.invoke(message).content
+    return {"ai_result": message.strip()}
 
 
 # ========== 构建图 ==========
@@ -304,8 +319,7 @@ graph.add_edge("update_order", END)
 graph.add_edge("chat_bot", END)
 
 # ========== 初始化 ==========
-checkpoint = InMemorySaver()
-model = ChatDeepSeek(model='deepseek-chat', temperature=0.01)
+# 初始化 OpenAI 模型和 Memory
+model = ChatDeepSeek(model="deepseek-chat", temperature=0.01)
 search_tool = TavilySearch(max_results=3, topic="general")
-# 编译
-procurement_agent = graph.compile(checkpointer=checkpoint)
+procurement_agent = graph.compile()
