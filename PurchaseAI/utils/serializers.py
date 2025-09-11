@@ -1,3 +1,5 @@
+import datetime
+
 from rest_framework import serializers
 from .models import (
     PurchaseOrder, Supplier, PurchaseReturnOrder, PurchaseOrderItem,
@@ -377,7 +379,6 @@ class PurchaseOrderCreateSerializer(serializers.ModelSerializer):
         ]
 
     def create(self, validated_data):
-        from django.utils import timezone
         from django.db import transaction
         from .models import Supplier, Product
         from user.index.pojo.userModels import CustomUser
@@ -428,7 +429,7 @@ class PurchaseOrderCreateSerializer(serializers.ModelSerializer):
             
             # 生成订单号（如果未提供）
             if not order_number:
-                order_number = f"PO{timezone.now().strftime('%Y%m%d%H%M%S')}"
+                order_number = f"PO{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
             
             # 创建采购订单
             purchase_order = PurchaseOrder.objects.create(
@@ -438,7 +439,7 @@ class PurchaseOrderCreateSerializer(serializers.ModelSerializer):
                 warehouse=validated_data['warehouse'],
                 expected_arrival_time=validated_data['expected_arrival_time'],
                 status=status,
-                create_time=create_time or timezone.now()
+                create_time=create_time or datetime.datetime.now()
             )
 
             # 创建商品明细
@@ -474,7 +475,6 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
         ]
 
     def create(self, validated_data):
-        from django.utils import timezone
         from django.db import transaction
         from .models import PurchaseOrder, Supplier
         from user.index.pojo.userModels import CustomUser
@@ -532,7 +532,7 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
             
             # 生成退单号（如果未提供）
             if not order_return_number:
-                order_return_number = f"PR{timezone.now().strftime('%Y%m%d%H%M%S')}"
+                order_return_number = f"PR{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
             
             # 创建采购退单
             purchase_return_order = PurchaseReturnOrder.objects.create(
@@ -541,7 +541,7 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
                 purchase_order=purchase_order,
                 created_by=created_by,
                 status=status,
-                create_time=create_time or timezone.now()
+                create_time=create_time or datetime.datetime.now()
             )
 
             for item_data in return_items_data:

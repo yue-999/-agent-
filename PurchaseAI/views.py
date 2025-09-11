@@ -1,27 +1,20 @@
-import re
-from typing import TypedDict, Literal
-
-import pymysql
 from dotenv import load_dotenv
-from langchain.chains.sql_database.query import create_sql_query_chain
-from langchain_community.utilities import SQLDatabase
-from langchain_tavily import TavilySearch
-from langgraph.constants import END
-from langgraph.graph import StateGraph
 from rest_framework import generics
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
-
+from PurchaseAI.utils.graph import procurement_agent
 from user.index.pojo.userModels import CustomUser
-from .models import PurchaseOrder, PurchaseReturnOrder, Supplier, Product, PurchaseApproval, PurchaseReturnApproval
-from .serializers import (
+from PurchaseAI.utils.models import PurchaseOrder, PurchaseReturnOrder, Supplier, Product, PurchaseApproval, \
+    PurchaseReturnApproval, ConversationSession, ConversationMessage
+from PurchaseAI.utils.serializers import (
     PurchaseOrderListSerializer, PurchaseReturnOrderListSerializer,
     PurchaseOrderDetailSerializer, PurchaseReturnOrderDetailSerializer,
     SupplierSerializer, ProductSerializer, PurchaseOrderForReturnSerializer,
     PurchaseOrderCreateSerializer, PurchaseReturnOrderCreateSerializer, PurchaseApprovalSerializer,
-    PurchaseReturnApprovalSerializer
+    PurchaseReturnApprovalSerializer, ConversationCreateSerializer, ConversationSessionSerializer,
+    MessageCreateSerializer, ConversationMessageSerializer, QuerySerializer
 )
 
 load_dotenv()
@@ -214,205 +207,7 @@ def approve_purchase_return_order(request, return_order_number):
 
 
 # ============== 采购推荐助手视图 ============== #
-import json
-from langchain.chat_models import init_chat_model
-from langgraph.checkpoint.memory import InMemorySaver
-from .serializers import (
-    ConversationSessionSerializer, ConversationMessageSerializer,
-    ConversationCreateSerializer, MessageCreateSerializer, QuerySerializer
-)
-from .models import ConversationSession, ConversationMessage
 
-
-# ========== 定义状态 ==========
-class ProcurementState(TypedDict):
-    query: str
-    intent: Literal["query_db", "create_order", "other"]  # 用户意图
-    db_result: str | None
-    exec_result: str | None
-    ai_result: str | None
-    web_result: str | None
-    purchase_order: dict | None
-
-
-# ========== 初始化 ==========
-model = init_chat_model(model="deepseek-chat", model_provider="deepseek")
-search_tool = TavilySearch(max_results=3, topic="general")
-conn = pymysql.connect(
-    host="192.168.100.147",
-    port=3306,
-    user="kuaikuai",
-    password="123456",
-    database="company_info_db",
-    cursorclass=pymysql.cursors.DictCursor
-)
-
-
-# ========== 定义节点 ==========
-def classify_intent(state: ProcurementState):
-    """根据用户输入判断意图"""
-    prompt = f"""
-    你是采购助手，请判断用户需求属于哪类：
-    - 如果用户想要查数据库里的供应商/商品/订单 → 输出 "query_db"
-    - 如果用户想要下单/生成采购订单 → 输出 "create_order"
-    - 其他情况 → 输出 "other"
-
-    用户输入: {state['query']}
-    只返回一个标签。
-    """
-    result = model.invoke(prompt).content.strip().lower()
-    if "order" in result or "create" in result or "采购" in state['query']:
-        intent = "create_order"
-    elif "query" in result or "查" in state['query']:
-        intent = "query_db"
-    else:
-        intent = "other"
-    return {"intent": intent}
-
-
-def query_db(state: ProcurementState):
-    """根据自然语言生成并执行SQL，返回数据库结果"""
-    sql_str = ""
-    ai_result = ""
-    db = SQLDatabase.from_uri(
-        'mysql+pymysql://kuaikuai:123456@192.168.100.147:3306/company_info_db'
-    )
-    chain = create_sql_query_chain(llm=model, db=db)
-    query = model.invoke(f"请根据用户需求生成SQL查询需求，要求简单明了。：{state['query']}").content
-
-    user_question = f"""
-        请基于数据库中已有的表结构，生成一个SQL查询语句：
-        1. 必须返回所有字段，使用 `SELECT *`。
-        2. 必须关联外键。
-        3. 严禁生成 INSERT / UPDATE / DELETE / CREATE / SET 等非查询语句。
-        4. 只输出 SQL 语句本身，不要附加说明，也不要加 ```sql ``` 包裹。
-        5.当请求是创建订单时只查询是否有相关商品。
-
-        查询需求：{query}
-        """
-
-    try:
-        # 1. 生成 SQL
-        sql_str = chain.invoke({"question": user_question})
-        if isinstance(sql_str, dict) and "result" in sql_str:
-            sql_str = sql_str["result"]
-
-        # 2. 清理多余前缀
-        sql_str = re.sub(r"(?i)^sqlquery:\s*", "", sql_str).strip()
-        sql_str = re.sub(r"^```sql\s*", "", sql_str, flags=re.IGNORECASE).strip()
-        sql_str = re.sub(r"```$", "", sql_str).strip()
-
-        # 3. 执行 SQL
-        result = db.run(sql_str)
-        ai_result = model.invoke(f"请根据数据库返回的信息{sql_str}，以及用户的请求信息{state['query']}，总结一个分析结果").content
-    except Exception as e:
-        result = {"error": f"查询失败: {str(e)}"}
-
-    return {"db_result": sql_str, "exec_result": result, "ai_result": ai_result}
-
-
-def web_search(state: ProcurementState):
-    """联网搜索商品信息"""
-    query = model.invoke(
-        f"请根据用户需求生成联网搜索的关键词，简短（不超过100字）且包含主要商品名称，当请求是创建订单时只查询商品信息：{state['query']}").content
-    # print("生成的联网搜索关键词:",query)
-    results = search_tool.invoke({"query": query})
-    # print("联网搜索结果:",results)
-    return {"web_result": str(results)}
-
-
-def create_order(state: ProcurementState):
-    """生成采购订单"""
-    prompt = f"""
-    你是采购助手，根据以下信息生成采购订单 JSON。
-    用户需求: {state['query']}
-    数据库结果: {state['ai_result']}
-    联网结果: {state['web_result']}
-
-    返回 JSON，字段结构必须是：
-    {{
-      "order_number": "PO202401001",
-      "supplier_code": "S001",
-      "supplier_name": "供应商A",
-      "warehouse": "北京仓库",
-      "supplier_address":"北京市朝阳区",
-      "contact_person":"张三",
-      "contact_phone":"13800138000",
-      "status":"draft",
-      "create_by":2, //userid,
-      "create_time":"2025-09-03T10:00:00Z",
-      "expected_arrival_time": "2025-09-10T10:00:00Z",
-      "items": [
-        {{
-          "product": 1,  // 商品ID，不是商品编码
-          "product_name": "商品A",
-          "unit": "件",
-          "quantity": 10,
-          "purchase_price": "100.00",
-          "subtotal": "1000.00"
-        }},
-        {{
-          "product": 2,
-          "product_name": "商品B",
-          "unit": "个",
-          "quantity": 10,
-          "purchase_price": "50.00",
-          "subtotal": "500.00"
-        }}
-      ],
-      "total_amount": "1500.00"
-    }}
-
-    ⚠️ 请严格输出 JSON，不要有多余解释。
-    """
-    text = model.invoke(prompt).content
-    try:
-        json_text = re.search(r'```json(.*?)```', text, re.DOTALL)
-        print(json_text)
-        json_str = json_text.group(1).strip() if json_text else text
-        order = json.loads(json_str)
-    except Exception:
-        order = {"error": "订单生成失败", "raw": text}
-    return {"purchase_order": order}
-
-
-# ========== 构建图 ==========
-graph = StateGraph(ProcurementState)
-
-graph.add_node("classify_intent", classify_intent)
-graph.add_node("query_db", query_db)
-graph.add_node("web_search", web_search)
-graph.add_node("create_order", create_order)
-
-graph.set_entry_point("classify_intent")
-
-# --- 分支逻辑 ---
-# intent 分支：决定进入 query_db
-graph.add_conditional_edges(
-    "classify_intent",
-    lambda state: state["intent"],
-    {
-        "query_db": "query_db",
-        "create_order": "query_db",
-        "other": END
-    }
-)
-
-# 查询数据库后的分支
-graph.add_conditional_edges(
-    "query_db",
-    lambda state: state["intent"],
-    {
-        "query_db": END,  # 只查数据库 → 直接结束
-        "create_order": "web_search"  # 下单 → 继续走 web_search
-    }
-)
-
-graph.add_edge("web_search", "create_order")
-graph.add_edge("create_order", END)
-
-# 编译
-procurement_agent = graph.compile(checkpointer=InMemorySaver())
 
 
 @api_view(['POST'])
@@ -491,35 +286,11 @@ def process_query(request):
                 role='user',
                 content=query
             )
-            
-            # 获取历史会话消息作为上下文（限制最近10条，避免上下文过长）
-            history_messages = ConversationMessage.objects.filter(
-                session=session
-            ).order_by('created_at')[:10]
-            
-            # 构建上下文字符串
-            context = """
-            以下是当前会话的历史消息记录，请在回复时考虑这些上下文信息：
-            """
-            for message in history_messages:
-                if message.role == 'user':
-                    context += f"\n用户: {message.content}"
-                else:
-                    context += f"\n助手: {message.content}"
+
             
             # 调用代理，将会话历史作为上下文传递
             config = {"configurable": {"thread_id": session_id}}
-            # 将上下文添加到查询中
-            query_with_context = f"{context}\n\n现在用户的新问题是: {query}"
-            response = procurement_agent.invoke({"query": query_with_context}, config=config)
-            # print(result["purchase_order"])
-            # 处理查询
-            # response = procurement_assistant.process_user_query(session_id, query)
-            # for msg in response:
-            #     print(msg.content)
-            #     print("*" * 200)
-            # create_tool_response = json.loads(response[-2].content.replace('\\', ''))
-            # ai_response = response[-1].content
+            response = procurement_agent.invoke({"query": query}, config=config)
             # 保存助手回复
             assistant_message = ConversationMessage.objects.create(
                 session=session,
@@ -532,7 +303,6 @@ def process_query(request):
                 'session_id': session_id,
                 'query': query,
                 'response': response,
-                # 'create_tool_response': create_tool_response,
                 'user_message_id': user_message.message_id,
                 'assistant_message_id': assistant_message.message_id
             }
