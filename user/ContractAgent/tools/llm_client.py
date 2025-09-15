@@ -26,8 +26,8 @@ DEFAULT_PROVIDER = "deepseek"
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
 # 注意：以下为示例密钥，按用户要求硬编码。生产环境请改为环境变量或密钥管理服务。
-DEFAULT_API_KEY = "sk-99063917082b4d09b95beba95bffe82f"
-DEFAULT_TEMPERATURE = 0.7
+DEFAULT_API_KEY = "sk-f92fa43784aa4d7ba1933c9bced73809"
+DEFAULT_TEMPERATURE = 0
 DEFAULT_MAX_TOKENS = 4096
 
 
@@ -57,7 +57,7 @@ class LLMClient:
         # 选择默认配置
         if self.provider == "deepseek":
             self.base_url = base_url or _get_env("LLM_BASE_URL") or DEFAULT_BASE_URL
-            self.api_key = api_key or _get_env("DEEPSEEK_API_KEY") or DEFAULT_API_KEY
+            self.api_key =  DEFAULT_API_KEY
             self.model = model or _get_env("LLM_MODEL") or DEFAULT_MODEL
         else:
             self.base_url = base_url or _get_env("LLM_BASE_URL")  # OpenAI官方无需自定义base_url

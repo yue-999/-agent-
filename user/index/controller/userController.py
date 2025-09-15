@@ -323,6 +323,10 @@ def test(request):
             api_code='user.test.tests',
             now_dt=timezone.now(),
         )
+        usage.use_count = (usage.use_count or 0) + 1
+        usage.last_used_at = timezone.now()
+        usage.save()
+        print(f"API历史记录成功，ID: {history_id}")  # 添加成功日志
     except Exception as e:
         print(f"API历史记录失败: {str(e)}")  # 添加错误日志
         import traceback

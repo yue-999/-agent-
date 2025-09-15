@@ -21,7 +21,7 @@ from user.index.decorators.permission_decorators import require_permission, requ
 
 # 导入ContractAgent服务
 from user.ContractAgent.service.agent_service import ContractAgent
-from user.ContractAgent.tools.pdf_ocr_tool import ContractRiskAnalyzer, PDFTextExtractor, PDFComparator
+from user.ContractAgent.tools.pdf_ocr_tool import ContractRiskAnalyzer, DocumentTextExtractor, DocumentComparator
 from user.ContractAgent.service.agent_pipeline import run_contract_pipeline
 from user.ContractAgent.tools.llm_client import LLMClient, build_chat_messages
 from user.ContractAgent.tools.prompts import system_contract_analysis, llm_suggestion_prompt, llm_suggestion_for_one_risk_prompt
@@ -116,6 +116,7 @@ def sessions(request):
         if request.method == 'POST':
             # 创建会话
             user_id = request.POST.get('user_id') or getattr(request.user, 'id', None) or 'anonymous'
+            print(user_id)
             session_title = request.POST.get('session_title') or request.data.get('session_title') if hasattr(request, 'data') else None
             original_file_name = request.POST.get('original_file_name') or request.data.get('original_file_name') if hasattr(request, 'data') else None
 
@@ -127,6 +128,7 @@ def sessions(request):
                 session_data={"messages": [], "meta": {"type": "chat"}}
             )
             sess.save()
+            print("这是你的user_id",sess.user_id)
 
             return Response({
                 "code": 200,
@@ -253,12 +255,12 @@ def compare_pdfs(request):
             temp_file2_path = temp_file2.name
 
         try:
-            # 初始化PDF提取器和比较器
-            extractor = PDFTextExtractor()
-            comparator = PDFComparator(extractor)
+            # 初始化文档提取器和比较器
+            extractor = DocumentTextExtractor()
+            comparator = DocumentComparator(extractor)
 
-            # 比较PDF文档
-            result = comparator.compare_pdfs(temp_file1_path, temp_file2_path)
+            # 比较文档
+            result = comparator.compare_documents(temp_file1_path, temp_file2_path)
 
 
 
@@ -535,7 +537,7 @@ def advanced_contract_analysis(request):
         try:
             # 第一步：基础规则分析
             analyzer = ContractRiskAnalyzer()
-            basic_result = analyzer.analyze_contract_pdf(file_path)
+            basic_result = analyzer.analyze_contract(file_path)
 
             if not basic_result['success']:
                 return Response({
@@ -685,7 +687,7 @@ def advanced_contract_analysis(request):
         try:
             # 第一步：基础规则分析
             analyzer = ContractRiskAnalyzer()
-            basic_result = analyzer.analyze_contract_pdf(file_path)
+            basic_result = analyzer.analyze_contract(file_path)
 
             if not basic_result['success']:
                 return Response({
@@ -890,7 +892,7 @@ def advanced_contract_analysis_stream(request):
             success = False
             error_str_for_log = None
             try:
-                yield sse_event('message', '开始自动分流处理...')
+                yield sse_event('message', '合同小助手正在思考中...')
 
                 # 先用快速意图，必要时再跑图
                 intent = fast_intent
@@ -902,8 +904,8 @@ def advanced_contract_analysis_stream(request):
                     intent = 'analyze'
                 if intent == 'compare':
                     # 直接做对比（不跑完整图，提速）
-                    comparator = PDFComparator(extractor=PDFTextExtractor())
-                    comparison = comparator.compare_pdfs(file_path, file_path2)
+                    comparator = DocumentComparator(extractor=DocumentTextExtractor())
+                    comparison = comparator.compare_documents(file_path, file_path2)
                     auto = {'intent': 'compare', 'comparison': comparison}
                 else:
                     # 再跑自动图以复用分析节点
