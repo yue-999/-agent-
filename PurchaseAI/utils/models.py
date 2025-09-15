@@ -153,7 +153,7 @@ class ConversationMessage(models.Model):
 
 class PurchaseApproval(models.Model):
     """采购订单审批信息"""
-    purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, verbose_name="关联采购订单")
+    purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, verbose_name="关联采购订单", related_name="approvals")
     approver = models.ForeignKey(CustomUser, on_delete=models.PROTECT, verbose_name="审批人", related_name="purchase_approvals")
     approve_time = models.DateTimeField(default=timezone.now, verbose_name="审批时间")
     result = models.CharField(max_length=20, verbose_name="审批结果", choices=(("approved", "通过"), ("rejected", "驳回")))
@@ -171,7 +171,7 @@ class PurchaseApproval(models.Model):
 class PurchasePayment(models.Model):
     """采购付款信息"""
     payment_number = models.CharField(max_length=50, verbose_name="付款单号", unique=True)
-    purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, verbose_name="关联采购订单")
+    purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, verbose_name="关联采购订单", related_name="payments")
     payment_amount = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="付款金额")
     payment_time = models.DateTimeField(default=timezone.now, verbose_name="付款时间")
     payer = models.ForeignKey(CustomUser, on_delete=models.PROTECT, verbose_name="付款人", related_name="purchase_payments")
@@ -239,7 +239,7 @@ class PurchaseReturnItem(models.Model):
 
 class PurchaseReturnLogistics(models.Model):
     """退货物流信息"""
-    return_order = models.ForeignKey(PurchaseReturnOrder, on_delete=models.CASCADE, verbose_name="关联退货单")
+    return_order = models.ForeignKey(PurchaseReturnOrder, on_delete=models.CASCADE, verbose_name="关联退货单", related_name="logistics")
     logistics_company = models.CharField(max_length=100, verbose_name="物流公司")
     tracking_number = models.CharField(max_length=50, verbose_name="出库单号", unique=True)
     sender = models.ForeignKey(CustomUser, on_delete=models.PROTECT, verbose_name="发货人", related_name="purchase_return_logistics")
@@ -258,7 +258,7 @@ class PurchaseReturnLogistics(models.Model):
 
 class PurchaseReturnApproval(models.Model):
     """退货审批信息"""
-    return_order = models.ForeignKey(PurchaseReturnOrder, on_delete=models.CASCADE, verbose_name="关联退货单")
+    return_order = models.ForeignKey(PurchaseReturnOrder, on_delete=models.CASCADE, verbose_name="关联退货单", related_name="approvals")
     approver = models.ForeignKey(CustomUser, on_delete=models.PROTECT, verbose_name="审批人", related_name="purchase_return_approvals")
     approve_time = models.DateTimeField(default=timezone.now, verbose_name="审批时间")
     result = models.CharField(max_length=20, verbose_name="审批结果", choices=(("approved", "通过"), ("rejected", "驳回")))
@@ -276,10 +276,10 @@ class PurchaseReturnApproval(models.Model):
 class PurchaseReturnRefund(models.Model):
     """退货退款信息"""
     refund_number = models.CharField(max_length=50, verbose_name="退款单号", unique=True)
-    return_order = models.ForeignKey(PurchaseReturnOrder, on_delete=models.CASCADE, verbose_name="关联退货单")
+    return_order = models.ForeignKey(PurchaseReturnOrder, on_delete=models.CASCADE, verbose_name="关联退货单", related_name="refunds")
     refund_amount = models.DecimalField(max_digits=10, decimal_places=2, verbose_name="退款金额")
     refund_time = models.DateTimeField(default=timezone.now, verbose_name="退款时间")
-    payee = models.ForeignKey(CustomUser, on_delete=models.PROTECT, verbose_name="退款收款人", related_name="purchase_return_refunds")
+    payee = models.CharField(max_length=50, verbose_name="退款收款人")
 
     class Meta:
         verbose_name = "退货退款"

@@ -119,6 +119,7 @@ class PurchaseApprovalSerializer(serializers.ModelSerializer):
 
 class PurchasePaymentSerializer(serializers.ModelSerializer):
     """付款信息序列化器"""
+
     payer = serializers.CharField(source='payer.username', read_only=True)
 
     class Meta:
@@ -285,7 +286,7 @@ class PurchaseReturnRefundSerializer(serializers.ModelSerializer):
     refund_number = serializers.CharField(read_only=True)
     refund_amount = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
     refund_time = serializers.DateTimeField(read_only=True)
-    refund_receiver = serializers.CharField(source='payee.username', read_only=True)
+    refund_receiver = serializers.CharField(source='payee', read_only=True)
 
     class Meta:
         model = PurchaseReturnRefund

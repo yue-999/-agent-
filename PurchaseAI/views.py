@@ -139,7 +139,7 @@ def approve_purchase_order(request, order_number):
         from user.index.decorators.permission_decorators import has_role
         if not has_role(request.user, 'user_manager'):
             return Response({'error': '只有用户管理员才能审批订单'}, status=status.HTTP_403_FORBIDDEN)
-        
+
         order = PurchaseOrder.objects.get(order_number=order_number)
 
         # 检查状态是否为待审核
@@ -177,13 +177,13 @@ def approve_purchase_return_order(request, return_order_number):
         from user.index.decorators.permission_decorators import has_role
         if not has_role(request.user, 'user_manager'):
             return Response({'error': '只有用户管理员才能审批退货单'}, status=status.HTTP_403_FORBIDDEN)
-        
+
         return_order = PurchaseReturnOrder.objects.get(return_order_number=return_order_number)
-        
+
         # 检查状态是否为待审核
         if return_order.status != 'pending':
             return Response({'error': '只有待审核状态的退货单才能审批'}, status=status.HTTP_400_BAD_REQUEST)
-        
+
         # 创建审批记录
         approval = PurchaseReturnApproval.objects.create(
             return_order=return_order,
@@ -191,25 +191,22 @@ def approve_purchase_return_order(request, return_order_number):
             result=request.data.get('result'),
             comment=request.data.get('comment', '')
         )
-        
+
         # 更新退货单状态
         if request.data.get('result') == 'approved':
             return_order.status = 'shipped'
         else:
             return_order.status = 'cancelled'
         return_order.save()
-        
+
         serializer = PurchaseReturnApprovalSerializer(approval)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
-        
+
     except PurchaseReturnOrder.DoesNotExist:
         return Response({'error': '采购退货单不存在'}, status=status.HTTP_404_NOT_FOUND)
 
 
 # ============== 采购推荐助手视图 ============== #
-
-
-
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def create_conversation(request):

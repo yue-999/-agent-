@@ -34,4 +34,5 @@ urlpatterns = [
     path('assistant/user-conversations/', get_user_conversations, name='get-user-conversations'),
     path('assistant/messages/', create_message, name='create-message'),
     path('assistant/query/', process_query, name='process-query'),
+
 ]
