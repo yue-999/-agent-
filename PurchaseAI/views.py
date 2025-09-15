@@ -158,7 +158,7 @@ def approve_purchase_order(request, order_number):
         if request.data.get('result') == 'approved':
             order.status = 'shipped'
         else:
-            order.status = 'rejected'
+            order.status = 'cancelled'
         order.save()
 
         serializer = PurchaseApprovalSerializer(approval)
@@ -196,7 +196,7 @@ def approve_purchase_return_order(request, return_order_number):
         if request.data.get('result') == 'approved':
             return_order.status = 'shipped'
         else:
-            return_order.status = 'rejected'
+            return_order.status = 'cancelled'
         return_order.save()
         
         serializer = PurchaseReturnApprovalSerializer(approval)

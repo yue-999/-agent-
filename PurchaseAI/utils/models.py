@@ -45,12 +45,10 @@ class PurchaseOrder(models.Model):
     ORDER_STATUS_CHOICES = (
         ("draft", "草稿"),
         ("pending", "待审核"),
-        ("approved", "已审核"),
         ("shipped", "待发货"),
         ("received", "待收货"),
         ("completed", "已完成"),
         ("cancelled", "已取消"),
-        ("rejected", "审核未通过"),
     )
     order_number = models.CharField(max_length=50, verbose_name="采购订单号", unique=True)
     supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, verbose_name="供应商")
@@ -196,7 +194,7 @@ class PurchaseReturnOrder(models.Model):
         ("shipped", "待出库"),
         ("completed", "已完成"),
         ("cancelled", "已取消"),
-        ("rejected", "审核未通过"),
+        ("out", "已出库"),
     )
     return_order_number = models.CharField(max_length=50, verbose_name="采购退货单号", unique=True)
     purchase_order = models.ForeignKey(PurchaseOrder, on_delete=models.CASCADE, verbose_name="关联采购订单")
