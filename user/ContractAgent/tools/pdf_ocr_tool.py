@@ -1,5 +1,5 @@
 """
-PDF文本提取与合同风险评估工具
+PDF/DOCX文本提取与合同风险评估工具
 基于知识库进行风险标注，返回结构化风险信息
 """
 
@@ -11,6 +11,7 @@ from typing import List, Dict, Tuple, Optional
 from dataclasses import dataclass
 import difflib
 from collections import defaultdict
+import html
 
 # 设置日志
 logging.basicConfig(level=logging.INFO)
@@ -59,6 +60,15 @@ try:
 except ImportError:
     PDFMINER_AVAILABLE = False
     logger.warning("[警告] pdfminer.six不可用，请安装: pip install pdfminer.six")
+
+# 检查 python-docx 可用性
+try:
+    from docx import Document
+    DOCX_AVAILABLE = True
+    logger.info("[系统] python-docx可用")
+except ImportError:
+    DOCX_AVAILABLE = False
+    logger.warning("[警告] python-docx不可用，请安装: pip install python-docx")
 
 
 @dataclass
@@ -109,14 +119,14 @@ class ContractRiskKnowledgeBase:
         """从完善的知识库加载风险规则"""
         try:
             all_rules = ContractRiskRules.get_all_rules()
-            
+
             # 按风险等级组织规则
             risk_rules = {
                 'high_risk': [],
                 'medium_risk': [],
                 'low_risk': []
             }
-            
+
             for rule in all_rules:
                 level = rule.get('level', 'low')
                 if level == 'high':
@@ -125,14 +135,14 @@ class ContractRiskKnowledgeBase:
                     risk_rules['medium_risk'].append(rule)
                 else:
                     risk_rules['low_risk'].append(rule)
-            
+
             logger.info(f"[知识库] 成功加载 {len(all_rules)} 个风险规则")
             logger.info(f"[知识库] 高风险: {len(risk_rules['high_risk'])} 个")
             logger.info(f"[知识库] 中风险: {len(risk_rules['medium_risk'])} 个")
             logger.info(f"[知识库] 低风险: {len(risk_rules['low_risk'])} 个")
-            
+
             return risk_rules
-            
+
         except Exception as e:
             logger.error(f"[错误] 加载知识库失败: {e}")
             return self._load_fallback_risk_rules()
@@ -290,8 +300,8 @@ class ContractRiskKnowledgeBase:
         return all_rules
 
 
-class PDFTextExtractor:
-    """PDF文本提取器"""
+class DocumentTextExtractor:
+    """文档文本提取器（支持PDF和DOCX）"""
 
     def __init__(self):
         self.extractors = []
@@ -305,16 +315,39 @@ class PDFTextExtractor:
         # if PDFMINER_AVAILABLE:
         #     self.extractors.append(('pdfminer', self._extract_with_pdfminer))
 
-    def extract_text(self, pdf_path: str) -> Dict:
+    def extract_text(self, file_path: str) -> Dict:
         """
-        提取PDF文本
+        提取文档文本（支持PDF和DOCX）
 
         Args:
-            pdf_path: PDF文件路径
+            file_path: 文档文件路径
 
         Returns:
             Dict: 包含页面文本和元数据
         """
+        result = {
+            'success': False,
+            'pages': [],
+            'error': None
+        }
+
+        if not os.path.exists(file_path):
+            result['error'] = f"文件不存在: {file_path}"
+            return result
+
+        # 根据文件扩展名选择提取方法
+        file_ext = os.path.splitext(file_path)[1].lower()
+
+        if file_ext == '.docx':
+            return self._extract_docx(file_path)
+        elif file_ext == '.pdf':
+            return self._extract_pdf(file_path)
+        else:
+            result['error'] = f"不支持的文件格式: {file_ext}"
+            return result
+
+    def _extract_pdf(self, pdf_path: str) -> Dict:
+        """提取PDF文本"""
         result = {
             'success': False,
             'pages': [],
@@ -341,21 +374,201 @@ class PDFTextExtractor:
 
         return result
 
+    def _extract_docx(self, docx_path: str) -> Dict:
+        """提取DOCX文本并尽量按“页”拆分
+
+        说明：
+        - DOCX 本身不存储最终分页结果（需要渲染引擎）。
+        - 这里基于可检测的分页线索进行拆分：
+          1) 段落的 pageBreakBefore（段前分页）
+          2) 运行中的硬分页符 w:br[@w:type="page"]
+          3) w:lastRenderedPageBreak（已渲染的分页标记）
+          4) 段落上的节属性 sectPr（通常会导致分页）
+        - 若未检测到分页线索，则退化为单页，保持与原实现兼容。
+        """
+        result = {
+            'success': False,
+            'pages': [],
+            'error': None
+        }
+
+        if not DOCX_AVAILABLE:
+            result['error'] = "python-docx不可用，请安装: pip install python-docx"
+            return result
+
+        try:
+            doc = Document(docx_path)
+
+            # WordprocessingML 命名空间
+            WNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+
+            pages_text: List[str] = []  # 每页的纯文本
+            current_page_lines: List[str] = []  # 当前页的行（段落）集合
+
+            def finalize_page():
+                # 结束当前页，将其加入 pages_text
+                nonlocal current_page_lines
+                page_text = "\n".join([ln for ln in current_page_lines if (ln or '').strip() != ''])
+                pages_text.append(page_text)
+                current_page_lines = []
+
+            def maybe_page_break_before_paragraph(paragraph) -> bool:
+                # 1) 段前分页属性
+                try:
+                    pbf = getattr(paragraph.paragraph_format, 'page_break_before', None)
+                    if bool(pbf):
+                        return True
+                except Exception:
+                    pass
+                # 2) 段落节属性（sectPr），通常也意味着分页
+                try:
+                    pPr = getattr(paragraph._p, 'pPr', None)
+                    if pPr is not None and getattr(pPr, 'sectPr', None) is not None:
+                        return True
+                except Exception:
+                    pass
+                return False
+
+            # 遍历段落，检测运行级分页符并拼接文本
+            for para in doc.paragraphs:
+                # 若该段前应分页，先结束上一页
+                if maybe_page_break_before_paragraph(para) and current_page_lines:
+                    finalize_page()
+
+                # 累积当前段文本，遇到分页符即时换页
+                para_buf_parts: List[str] = []
+
+                try:
+                    for run in para.runs:
+                        # 逐个子节点处理，保持 w:t 与 w:br 的顺序
+                        for child in run._element.iterchildren():  # type: ignore[attr-defined]
+                            try:
+                                localname = child.tag.rsplit('}', 1)[-1]
+                            except Exception:
+                                localname = ''
+
+                            if localname == 't':  # 文本节点
+                                txt = (getattr(child, 'text', None) or '')
+                                para_buf_parts.append(txt)
+                            elif localname == 'br':  # 软/硬换行，关注 type=page 的分页
+                                br_type = child.get(f'{{{WNS}}}type')
+                                if (br_type or '').lower() == 'page':
+                                    # 先把分页前已收集的段内文本落到当前页
+                                    para_text_before = ''.join(para_buf_parts).strip()
+                                    if para_text_before:
+                                        current_page_lines.append(para_text_before)
+                                    para_buf_parts = []
+                                    # 分页
+                                    finalize_page()
+                                else:
+                                    # 普通换行，按段内空格处理；这里简单转为空格
+                                    para_buf_parts.append('\n')
+                            elif localname == 'lastRenderedPageBreak':
+                                # Word 渲染得到的分页标记
+                                para_text_before = ''.join(para_buf_parts).strip()
+                                if para_text_before:
+                                    current_page_lines.append(para_text_before)
+                                para_buf_parts = []
+                                finalize_page()
+                            else:
+                                # 其他内联节点忽略
+                                pass
+                except Exception:
+                    # 无法细粒度遍历时回退到 para.text
+                    if para.text:
+                        para_buf_parts.append(para.text)
+
+                # 段落结束，将剩余内容加入当前页
+                para_text = ''.join(para_buf_parts).strip()
+                if para_text:
+                    current_page_lines.append(para_text)
+
+            # 文档结束，收尾：若还有内容，封一页
+            if current_page_lines:
+                finalize_page()
+
+            # 过滤掉完全空白的页（若有）
+            pages_text = [p for p in pages_text if (p or '').strip() != '']
+
+            if pages_text:
+                result['pages'] = [{
+                    'page': idx + 1,
+                    'text': text,
+                    'style': {'main_fonts': [], 'word_boxes_preview': []}
+                } for idx, text in enumerate(pages_text)]
+                result['success'] = True
+                logger.info(f"成功提取DOCX文本并拆分页，共{len(pages_text)}页: {docx_path}")
+            else:
+                result['error'] = "DOCX文档为空或无法提取文本"
+
+        except Exception as e:
+            result['error'] = f"DOCX提取失败: {str(e)}"
+            logger.error(f"DOCX提取失败: {e}")
+
+        return result
+
+
+    def _extract_page_style(self, page) -> Dict:
+        """从 pdfplumber 的 page 中提取简易样式信息（字体使用与部分文字框预览）。"""
+        style: Dict = {
+            'main_fonts': [],
+            'word_boxes_preview': []
+        }
+        # 统计字体与字号
+        try:
+            chars = getattr(page, 'chars', []) or []
+            font_sizes: Dict[str, List[float]] = defaultdict(list)
+            for ch in chars:
+                try:
+                    fname = ch.get('fontname') or ch.get('font') or 'unknown'
+                    size_val = ch.get('size') if 'size' in ch else ch.get('fontsize')
+                    size = float(size_val) if size_val is not None else 0.0
+                    font_sizes[fname].append(size)
+                except Exception:
+                    continue
+            fonts_summary = []
+            for fname, sizes in font_sizes.items():
+                cnt = len(sizes)
+                avg = (sum(sizes) / cnt) if cnt else 0.0
+                fonts_summary.append({'name': fname, 'count': cnt, 'avg_size': round(avg, 2)})
+            fonts_summary.sort(key=lambda x: x['count'], reverse=True)
+            style['main_fonts'] = fonts_summary[:5]
+        except Exception:
+            pass
+        # 抽样单词框，便于前端定位预览
+        try:
+            words = page.extract_words(x_tolerance=1, y_tolerance=1, keep_blank_chars=False) or []
+            preview = []
+            for w in words[:15]:
+                preview.append({
+                    'text': w.get('text', ''),
+                    'x0': float(w.get('x0', 0)),
+                    'y0': float(w.get('top', w.get('y0', 0))),
+                    'x1': float(w.get('x1', 0)),
+                    'y1': float(w.get('bottom', w.get('y1', 0)))
+                })
+            style['word_boxes_preview'] = preview
+        except Exception:
+            pass
+        return style
+
     def _extract_with_pdfplumber(self, pdf_path: str) -> List[Dict]:
-        """使用pdfplumber提取文本"""
+        """使用pdfplumber提取文本（附带简单样式信息）"""
         pages = []
 
         with pdfplumber.open(pdf_path) as pdf:
             for page_num, page in enumerate(pdf.pages, 1):
-                text = page.extract_text()
+                text = page.extract_text() or ""
                 if text:
+                    style_info = self._extract_page_style(page)
                     pages.append({
                         'page': page_num,
                         'text': text,
                         'metadata': {
                             'width': page.width,
                             'height': page.height
-                        }
+                        },
+                        'style': style_info
                     })
 
         return pages
@@ -402,8 +615,8 @@ class PDFTextExtractor:
         return pages
 
 
-class PDFComparator:
-    """PDF文档比较工具"""
+class DocumentComparator:
+    """文档比较工具（支持PDF和DOCX）"""
 
     def __init__(self, extractor):
         """
@@ -412,27 +625,27 @@ class PDFComparator:
         Args:
             extractor: PDF文本提取器实例
         """
-        self.extractor = extractor
+        self.extractor = extractor  # DocumentTextExtractor 实例
 
-    def compare_pdfs(self, pdf_path1: str, pdf_path2: str) -> Dict:
+    def compare_documents(self, file_path1: str, file_path2: str) -> Dict:
         """
-        比较两个PDF文档的差异
+        比较两个文档的差异（支持PDF和DOCX）
 
         Args:
-            pdf_path1: 第一个PDF文件路径
-            pdf_path2: 第二个PDF文件路径
+            file_path1: 第一个文档文件路径
+            file_path2: 第二个文档文件路径
 
         Returns:
             Dict: 包含比较结果的字典
         """
-        # 提取两个PDF的文本
-        result1 = self.extractor.extract_text(pdf_path1)
-        result2 = self.extractor.extract_text(pdf_path2)
+        # 提取两个文档的文本
+        result1 = self.extractor.extract_text(file_path1)
+        result2 = self.extractor.extract_text(file_path2)
 
         if not result1['success'] or not result2['success']:
             return {
                 'success': False,
-                'error': f"提取失败: PDF1: {result1.get('error')}, PDF2: {result2.get('error')}"
+                'error': f"提取失败: 文档1: {result1.get('error')}, 文档2: {result2.get('error')}"
             }
 
         # 获取页面文本
@@ -454,14 +667,81 @@ class PDFComparator:
         # 比较文档
         comparison_result = self._compare_pages(pages1, pages2)
 
+        # 生成每页的 HTML 标注与样式信息，供前端直接展示
+        html_pages: List[Dict] = []
+        pages_style: List[Dict] = []
+        for i in range(max_pages):
+            t1 = pages1[i].get('text', '') if i < len(pages1) else ''
+            t2 = pages2[i].get('text', '') if i < len(pages2) else ''
+            html_pair = self._render_diff_html(t1, t2)
+            html_pages.append({
+                'page': i + 1,
+                'pdf1': html_pair['html1'],
+                'pdf2': html_pair['html2'],
+                'stats': html_pair.get('stats', {})
+            })
+            pages_style.append({
+                'page': i + 1,
+                'pdf1_style': (pages1[i].get('style') if i < len(pages1) else None) or {},
+                'pdf2_style': (pages2[i].get('style') if i < len(pages2) else None) or {}
+            })
+
         return {
             'success': True,
-            'pdf1_page_count': len(pages1),
-            'pdf2_page_count': len(pages2),
+            'doc1_page_count': len(pages1),
+            'doc2_page_count': len(pages2),
             'comparison': comparison_result,
-
             'normalized_pages': normalized_pages,
+            'html_pages': html_pages,
+            'pages_style': pages_style,
         }
+
+
+    def _escape_for_html(self, s: str) -> str:
+        try:
+            return html.escape(s, quote=False)
+        except Exception:
+            return s
+
+    def _render_diff_html(self, text1: str, text2: str) -> Dict:
+        """
+        生成两段文本的对比 HTML，返回两个字符串：html1、html2，
+        使用 span 标注：diff-added / diff-removed / diff-replaced
+        """
+        matcher = difflib.SequenceMatcher(None, text1, text2)
+        parts1: List[str] = []
+        parts2: List[str] = []
+        added = removed = replaced = 0
+        for opcode, i1, i2, j1, j2 in matcher.get_opcodes():
+            if opcode == 'equal':
+                seg1 = self._escape_for_html(text1[i1:i2])
+                seg2 = self._escape_for_html(text2[j1:j2])
+                parts1.append(seg1)
+                parts2.append(seg2)
+            elif opcode == 'delete':
+                removed += 1
+                seg1 = self._escape_for_html(text1[i1:i2])
+                parts1.append(f'<span class="diff-removed">{seg1}</span>')
+            elif opcode == 'insert':
+                added += 1
+                seg2 = self._escape_for_html(text2[j1:j2])
+                parts2.append(f'<span class="diff-added">{seg2}</span>')
+            elif opcode == 'replace':
+                replaced += 1
+                seg1 = self._escape_for_html(text1[i1:i2])
+                seg2 = self._escape_for_html(text2[j1:j2])
+                parts1.append(f'<span class="diff-replaced">{seg1}</span>')
+                parts2.append(f'<span class="diff-replaced">{seg2}</span>')
+        return {
+            'html1': ''.join(parts1),
+            'html2': ''.join(parts2),
+            'stats': {'added': added, 'removed': removed, 'replaced': replaced}
+        }
+
+
+
+
+
 
     def _compare_pages(self, pages1: List[Dict], pages2: List[Dict]) -> Dict:
         """
@@ -593,18 +873,18 @@ class PDFComparator:
 
 
 class ContractRiskAnalyzer:
-    """合同风险分析器"""
+    """合同风险分析器（支持PDF和DOCX）"""
 
     def __init__(self):
         self.knowledge_base = ContractRiskKnowledgeBase()
-        self.text_extractor = PDFTextExtractor()
+        self.text_extractor = DocumentTextExtractor()
 
-    def analyze_contract_pdf(self, pdf_path: str) -> Dict:
+    def analyze_contract(self, file_path: str) -> Dict:
         """
-        分析合同PDF文件
+        分析合同文件（支持PDF和DOCX）
 
         Args:
-            pdf_path: PDF文件路径
+            file_path: 合同文件路径
 
         Returns:
             Dict: 分析结果，包含风险列表
@@ -617,8 +897,8 @@ class ContractRiskAnalyzer:
         }
 
         try:
-            # 1. 提取PDF文本
-            text_result = self.text_extractor.extract_text(pdf_path)
+            # 1. 提取文档文本
+            text_result = self.text_extractor.extract_text(file_path)
 
             if not text_result['success']:
                 result['error'] = text_result['error']
@@ -654,7 +934,7 @@ class ContractRiskAnalyzer:
         all_rules = []
         for level_rules in self.knowledge_base.risk_rules.values():
             all_rules.extend(level_rules)
-        
+
         logger.info(f"[页面分析] 第{page_num}页，文本长度: {len(text)}，规则总数: {len(all_rules)}")
 
         for rule in all_rules:
@@ -683,7 +963,7 @@ class ContractRiskAnalyzer:
                     suggestions = rule.get('suggestions', [])
                     risk_level = rule.get('risk_level', '')
                     source = rule.get('source', '')
-                    
+
                     risk_item = RiskItem(
                         page=page_num,
                         start=match.start(),

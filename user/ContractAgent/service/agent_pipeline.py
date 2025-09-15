@@ -6,7 +6,7 @@ from typing import Literal, Tuple
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openai import ChatOpenAI
 from langgraph.graph import StateGraph, END, state
-from user.ContractAgent.tools.pdf_ocr_tool import PDFTextExtractor, ContractRiskAnalyzer, PDFComparator
+from user.ContractAgent.tools.pdf_ocr_tool import DocumentTextExtractor, ContractRiskAnalyzer, DocumentComparator
 from user.ContractAgent.tools.llm_client import LLMClient, build_chat_messages
 from user.ContractAgent.tools.prompts import (
     system_contract_analysis,
@@ -51,7 +51,7 @@ def _normalize_level(level: str) -> str:
 
 
 def node_extract_text(state: ContractState) -> ContractState:
-    extractor = PDFTextExtractor()
+    extractor = DocumentTextExtractor()
     text_result = extractor.extract_text(state['file_path'])
     pages = text_result.get('pages', []) if isinstance(text_result, dict) else []
     state['pages'] = pages
@@ -447,8 +447,8 @@ def detect_intent_label(query: str) -> str:
 # 合同对比
 def node_compare_pdfs(state: ContractState) -> ContractState:
     try:
-        comparator = PDFComparator(extractor=PDFTextExtractor())
-        result = comparator.compare_pdfs(state.get("file_path"), state.get("file_path2"))
+        comparator = DocumentComparator(extractor=DocumentTextExtractor())
+        result = comparator.compare_documents(state.get("file_path"), state.get("file_path2"))
         state["comparison"] = result
     except Exception as e:
         logger.error(f"合同对比失败：{e}")

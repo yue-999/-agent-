@@ -141,11 +141,24 @@ class ContractAgent:
             except Exception:
                 pass
 
-            started_at = started_at or timezone.now().strftime('%Y-%m-%d-%H-%M')
-            finished_at = finished_at or timezone.now().strftime('%Y-%m-%d-%H-%M')
             tz = pytz.timezone('Asia/Shanghai')
-            started_at = started_at or datetime.now(tz)
-            finished_at = finished_at or datetime.now(tz)
+            # 确保 started_at/finished_at 是 datetime 对象
+            if isinstance(started_at, str):
+                try:
+                    started_at = datetime.strptime(started_at, '%Y-%m-%d-%H-%M').replace(tzinfo=tz)
+                except:
+                    started_at = datetime.now(tz)
+            else:
+                started_at = started_at or datetime.now(tz)
+
+            if isinstance(finished_at, str):
+                try:
+                    finished_at = datetime.strptime(finished_at, '%Y-%m-%d-%H-%M').replace(tzinfo=tz)
+                except:
+                    finished_at = datetime.now(tz)
+            else:
+                finished_at = finished_at or datetime.now(tz)
+
             duration_ms = int((finished_at - started_at).total_seconds() * 1000)
 
             try:
