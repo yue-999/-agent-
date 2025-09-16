@@ -44,11 +44,11 @@ def classify_intent(state: ProcurementState):
     以下是用户之前的提问历史：
     {history_text}
     用户输入: {state['query']}
-    请判断用户需求属于哪类：
+    根据用户历史提问，判断用户需求属于哪类：
     只返回一个标签。
     """
     result = model.invoke(prompt).content.strip().lower()
-    if "create" in result or "采购" in state['query']:
+    if "create" in result or "创建" in state['query'] or "团队" in state['query'] or "人数" in state['query']:
         intent = "create_order"
     elif "update" in result or "修改" in state['query']:
         intent = "update_order"
@@ -265,15 +265,15 @@ def chat_bot(state: ProcurementState):
     采购助手
     """
     history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
-    message = f"""
-    您好，我是智能采购助手，我可以帮助您查询商品信息、下单、修改订单等。
-    您可以直接向我咨询商品信息，我会根据您的需求查询数据库。
-    您也可以直接向我咨询下单信息，我会根据您的需求查询数据库。
-    您也可以直接向我咨询修改订单信息，我会根据您的需求查询数据库。
+    text = f"""
+    你是智能采购助手，可以帮助您查询商品信息、下单、修改订单或者规划需求等。
+    你需要根据用户的需求，判断用户的意图，然后根据意图执行相应的操作。
+    如果是规划采购需求，请引导客户输入团队需求、上个月耗材、下个月规划等。
     下面是用户的历史提问历史为：{history_text}
     用户需求: {state['query']}
     """
-    message = model.invoke(message).content
+    print(text)
+    message = model.invoke(text).content
     return {"ai_result": message.strip()}
 
 
