@@ -301,6 +301,7 @@ def plan(state: ProcurementState):
       "suggested_purchase_quantity"："12个"
       ],...
       ]
+      "market_trend_analysis": "根据市场趋势，A4纸的价格预计未来30天上涨5%-8%，因此建议按需求量购买。墨盒的价格预计下月中旬下降3%，但考虑到当前库存偏低，建议按需求采购。"
     }}
     
     用户的历史提问历史为：{history_text}
