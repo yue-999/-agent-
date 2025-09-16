@@ -110,24 +110,98 @@ def purchase_order_detail_for_return(request, order_number):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
-def create_purchase_order(request):
-    """创建采购订单"""
-    serializer = PurchaseOrderCreateSerializer(data=request.data, context={'request': request})
-    if serializer.is_valid():
-        serializer.save()
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
-    return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+def save_or_submit_purchase_order(request):
+    """保存或提交采购订单：若订单不存在则创建，存在则修改内容；支持提交操作将订单状态变为待审核"""
+    order_number = request.data.get('order_number')
+    is_submit = request.data.get('is_submit', False)  # 是否提交订单
+    
+    try:
+        # 尝试查找现有订单
+        if order_number:
+            order = PurchaseOrder.objects.get(order_number=order_number)
+            # 检查订单状态是否允许修改
+            if order.status not in ['draft', 'pending']:
+                return Response({'error': '只有草稿和待审核状态的订单才能修改'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            serializer = PurchaseOrderCreateSerializer(order, data=request.data, context={'request': request})
+        else:
+            # 创建新订单
+            serializer = PurchaseOrderCreateSerializer(data=request.data, context={'request': request})
+            
+        if serializer.is_valid():
+            order = serializer.save()
+            
+            # 如果是提交操作，将订单状态改为待审核
+            if is_submit and order.status == 'draft':
+                order.status = 'pending'
+                order.save()
+                
+            # 返回订单详情
+            detail_serializer = PurchaseOrderDetailSerializer(order)
+            return Response(detail_serializer.data, status=status.HTTP_200_OK if order_number else status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    except PurchaseOrder.DoesNotExist:
+        # 订单号不存在，创建新订单
+        serializer = PurchaseOrderCreateSerializer(data=request.data, context={'request': request})
+        if serializer.is_valid():
+            order = serializer.save()
+            
+            # 如果是提交操作，将订单状态改为待审核
+            if is_submit and order.status == 'draft':
+                order.status = 'pending'
+                order.save()
+                
+            detail_serializer = PurchaseOrderDetailSerializer(order)
+            return Response(detail_serializer.data, status=status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
-def create_purchase_return_order(request):
-    """创建采购退单"""
-    serializer = PurchaseReturnOrderCreateSerializer(data=request.data, context={'request': request})
-    if serializer.is_valid():
-        serializer.save()
-        return Response(serializer.data, status=status.HTTP_201_CREATED)
-    return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+def save_or_submit_purchase_return_order(request):
+    """保存或提交采购退单：若退单不存在则创建，存在则修改内容；支持提交操作将退单状态变为待审核"""
+    return_order_number = request.data.get('return_order_number')
+    is_submit = request.data.get('is_submit', False)  # 是否提交订单
+    
+    try:
+        # 尝试查找现有退单
+        if return_order_number:
+            return_order = PurchaseReturnOrder.objects.get(return_order_number=return_order_number)
+            # 检查退单状态是否允许修改
+            if return_order.status not in ['draft', 'pending']:
+                return Response({'error': '只有草稿和待审核状态的退单才能修改'}, status=status.HTTP_400_BAD_REQUEST)
+            
+            serializer = PurchaseReturnOrderCreateSerializer(return_order, data=request.data, context={'request': request})
+        else:
+            # 创建新退单
+            serializer = PurchaseReturnOrderCreateSerializer(data=request.data, context={'request': request})
+            
+        if serializer.is_valid():
+            return_order = serializer.save()
+            
+            # 如果是提交操作，将退单状态改为待审核
+            if is_submit and return_order.status == 'draft':
+                return_order.status = 'pending'
+                return_order.save()
+                
+            # 返回退单详情
+            detail_serializer = PurchaseReturnOrderDetailSerializer(return_order)
+            return Response(detail_serializer.data, status=status.HTTP_200_OK if return_order_number else status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    except PurchaseReturnOrder.DoesNotExist:
+        # 退单号不存在，创建新退单
+        serializer = PurchaseReturnOrderCreateSerializer(data=request.data, context={'request': request})
+        if serializer.is_valid():
+            return_order = serializer.save()
+            
+            # 如果是提交操作，将退单状态改为待审核
+            if is_submit and return_order.status == 'draft':
+                return_order.status = 'pending'
+                return_order.save()
+                
+            detail_serializer = PurchaseReturnOrderDetailSerializer(return_order)
+            return Response(detail_serializer.data, status=status.HTTP_201_CREATED)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 
 @api_view(['POST'])
