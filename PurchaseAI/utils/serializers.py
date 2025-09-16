@@ -347,12 +347,15 @@ class PurchaseOrderForReturnSerializer(serializers.ModelSerializer):
     """用于退货的采购订单信息序列化器"""
     supplier_code = serializers.CharField(source='supplier.supplier_code', read_only=True)
     supplier_name = serializers.CharField(source='supplier.supplier_name', read_only=True)
+    supplier_address = serializers.CharField(source='supplier.address', read_only=True)
+    supplier_contact = serializers.CharField(source='supplier.contact_person', read_only=True)
+    contact_phone = serializers.CharField(source='supplier.contact_phone', read_only=True)
     items = PurchaseOrderItemSerializer(many=True, read_only=True)
     total_amount = serializers.SerializerMethodField()
 
     class Meta:
         model = PurchaseOrder
-        fields = ['order_number', 'supplier_code', 'supplier_name', 'warehouse', 'create_time', 'items', 'total_amount']
+        fields = ['order_number', 'supplier_code', 'supplier_name', 'supplier_address', 'supplier_contact', 'contact_phone', 'warehouse', 'create_time', 'items', 'total_amount']
 
     def get_total_amount(self, obj):
         return sum(item.subtotal for item in obj.items.all() if item.subtotal)

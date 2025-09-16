@@ -23,12 +23,13 @@ from langgraph.graph import StateGraph
 class ProcurementState(TypedDict):
     query: str
     history: list[str]  # 传入用户历史 query
-    intent: Literal["query_db", "create_order", "update_order", "other"]  # 用户意图
+    intent: Literal["query_db", "create_order", "update_order", "other", "plan"]  # 用户意图
     db_result: str | None
     exec_result: str | None
     ai_result: str | None
     web_result: str | None
     purchase_order: dict | None
+    plan: dict | None
 
 
 # ========== 定义节点 ==========
@@ -48,8 +49,10 @@ def classify_intent(state: ProcurementState):
     只返回一个标签。
     """
     result = model.invoke(prompt).content.strip().lower()
-    if "create" in result or "创建" in state['query'] or "团队" in state['query'] or "人数" in state['query']:
+    if "create" in result or "创建" in state['query']:
         intent = "create_order"
+    elif "plan" in result or "计划" in state['query'] or "团队" in state['query'] or "人数" in state['query']:
+        intent = "plan"
     elif "update" in result or "修改" in state['query']:
         intent = "update_order"
     elif "query" in result or "查" in state['query']:
@@ -272,10 +275,47 @@ def chat_bot(state: ProcurementState):
     下面是用户的历史提问历史为：{history_text}
     用户需求: {state['query']}
     """
-    print(text)
+    # print(text)
     message = model.invoke(text).content
     return {"ai_result": message.strip()}
 
+def plan(state: ProcurementState):
+    """
+    规划采购需求
+    """
+    history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
+    prompt = f"""
+    你是采购助手，请根据用户的需求模拟规划采购需求。返回Json格式：
+    {{
+      product_list:[[
+      "product": "A4纸",
+      "Current_inventory": "35包",
+      "regular_requirements": "100包",
+      "additional_requirements_for_the_meeting": "50包",
+      "suggested_purchase_quantity"："115包"
+      ],
+      ["product": "墨盒",
+      "Current_inventory": "3个",
+      "regular_requirements": "10个",
+      "additional_requirements_for_the_meeting": "5个",
+      "suggested_purchase_quantity"："12个"
+      ],...
+      ]
+    }}
+    
+    用户的历史提问历史为：{history_text}
+    用户需求: {state['query']}
+    """
+
+    text = model.invoke(prompt).content
+    try:
+        json_text = re.search(r'```json(.*?)```', text, re.DOTALL)
+        # print(json_text)
+        json_str = json_text.group(1).strip() if json_text else text
+        needs = json.loads(json_str)
+    except Exception:
+        needs = {"error": "需求规划失败", "raw": text}
+    return {"plan": needs}
 
 # ========== 构建图 ==========
 graph = StateGraph(ProcurementState)
@@ -286,6 +326,7 @@ graph.add_node("web_search", web_search)
 graph.add_node("create_order", create_order)
 graph.add_node("update_order", update_order)
 graph.add_node("chat_bot", chat_bot)
+graph.add_node("plan", plan)
 
 graph.set_entry_point("classify_intent")
 
@@ -298,6 +339,7 @@ graph.add_conditional_edges(
         "query_db": "query_db",
         "create_order": "query_db",
         "update_order": "query_db",
+        "plan": "plan",
         "other": "chat_bot"
     }
 )
@@ -317,6 +359,7 @@ graph.add_edge("web_search", "create_order")
 graph.add_edge("create_order", END)
 graph.add_edge("update_order", END)
 graph.add_edge("chat_bot", END)
+graph.add_edge("plan", END)
 
 # ========== 初始化 ==========
 # 初始化 OpenAI 模型和 Memory
