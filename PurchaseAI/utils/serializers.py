@@ -662,7 +662,8 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
         from django.db import transaction
         from .models import PurchaseOrder, Supplier
         from user.index.pojo.userModels import CustomUser
-        
+        # print(instance)
+        # print(validated_data)
         with transaction.atomic():
             return_items_data = validated_data.pop('return_items')
             purchase_order_number = validated_data.pop('purchase_order_number', None) or validated_data.pop('order_number', None)
@@ -732,8 +733,23 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
             # 创建新的退货商品明细
             total_amount = 0
             for item_data in return_items_data:
-                product = item_data.pop('product')
+                from .models import Product
+                # 从item_data中获取product_id并查询Product对象
+                product_id = item_data.get('product_id')
+                try:
+                    product = Product.objects.get(id=product_id)
+                except Product.DoesNotExist:
+                    raise serializers.ValidationError(f"商品ID {product_id} 不存在")
+
                 quantity = item_data.get('quantity', 0)
+                # 确保quantity是有效的数字
+                try:
+                    from decimal import Decimal
+                    quantity = Decimal(str(quantity))
+                except (ValueError, TypeError):
+                    from decimal import Decimal
+                    quantity = Decimal('0')
+
                 subtotal = product.purchase_price * quantity
                 total_amount += subtotal
                 

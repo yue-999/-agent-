@@ -8,16 +8,16 @@
 import json
 import re
 from typing import Literal, TypedDict
+
 from langchain.chains.sql_database.query import create_sql_query_chain
-from langchain.memory import ConversationBufferMemory
 from langchain_community.utilities import SQLDatabase
 from langchain_deepseek import ChatDeepSeek
-from langchain_openai import ChatOpenAI
 from langchain_tavily import TavilySearch
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.constants import END
 from langgraph.graph import StateGraph
+from dotenv import load_dotenv
 
+load_dotenv()
 
 # ========== 定义状态 ==========
 class ProcurementState(TypedDict):
