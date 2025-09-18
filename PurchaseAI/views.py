@@ -162,7 +162,7 @@ def save_or_submit_purchase_return_order(request):
     """保存或提交采购退单：若退单不存在则创建，存在则修改内容；支持提交操作将退单状态变为待审核"""
     return_order_number = request.data.get('return_order_number')
     is_submit = request.data.get('is_submit', False)  # 是否提交订单
-    
+    print(request)
     try:
         # 尝试查找现有退单
         if return_order_number:

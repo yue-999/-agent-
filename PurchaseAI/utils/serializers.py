@@ -206,7 +206,7 @@ class PurchaseReturnItemSerializer(serializers.ModelSerializer):
     return_quantity = serializers.CharField(source='quantity', write_only=True, required=False)
     unit_price = serializers.DecimalField(source='product.purchase_price', max_digits=10, decimal_places=2, read_only=True)
     subtotal = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
-    return_reason = serializers.CharField(read_only=True)
+    return_reason = serializers.CharField()
     product_id = serializers.IntegerField(write_only=True)
 
     class Meta:
@@ -677,7 +677,7 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
             # 处理总金额字段
             if 'total_amount' in validated_data:
                 validated_data['return_amount'] = validated_data.pop('total_amount')
-            
+            print(return_items_data)
             # 获取采购订单
             try:
                 purchase_order = PurchaseOrder.objects.get(order_number=purchase_order_number)
@@ -757,7 +757,7 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
                     return_order=instance,
                     product=product,
                     quantity=quantity,
-                    return_reason=item_data.get('return_reason', '质量不达标'),
+                    return_reason=item_data.get('return_reason',"质量不达标"),
                     subtotal=subtotal
                 )
             
