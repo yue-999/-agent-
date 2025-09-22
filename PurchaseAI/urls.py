@@ -6,7 +6,9 @@ from .views import (
     purchase_order_detail_for_return, save_or_submit_purchase_order,
     save_or_submit_purchase_return_order, approve_purchase_order, approve_purchase_return_order, process_query,
     # 采购推荐助手API
-    create_conversation, get_conversation_history, get_user_conversations, create_message
+    create_conversation, get_conversation_history, get_user_conversations, create_message,
+    # 价格历史API
+    product_price_history
 )
 
 urlpatterns = [
@@ -34,5 +36,8 @@ urlpatterns = [
     path('assistant/user-conversations/', get_user_conversations, name='get-user-conversations'),
     path('assistant/messages/', create_message, name='create-message'),
     path('assistant/query/', process_query, name='process-query'),
+    
+    # 价格历史API
+    path('product-price-history/', product_price_history, name='product-price-history'),
 
 ]

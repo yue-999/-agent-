@@ -8,6 +8,7 @@ from .models import (
     PurchaseReturnLogistics, PurchaseReturnApproval, PurchaseReturnRefund, Product,
     ConversationSession, ConversationMessage
 )
+from .price_history_models import ProductPriceHistory
 
 
 class PurchaseOrderListSerializer(serializers.ModelSerializer):
@@ -160,12 +161,32 @@ class MessageCreateSerializer(serializers.Serializer):
 
 
 class QuerySerializer(serializers.Serializer):
-    """用户查询序列化器"""
-    session_id = serializers.CharField()
-    query = serializers.CharField()
+    """查询请求序列化器"""
+    query = serializers.CharField(required=True, help_text="查询内容")
+    session_id = serializers.CharField(required=False, help_text="会话ID")
 
-    model = PurchasePayment
-    # fields = ['payment_number', 'payment_amount', 'payment_time', 'payer_name']
+
+class PriceTrendSerializer(serializers.Serializer):
+    """价格趋势数据序列化器"""
+    date = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    avg_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+    low_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+    high_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+
+
+class ProductPriceSummarySerializer(serializers.Serializer):
+    """商品价格汇总数据序列化器"""
+    product_name = serializers.CharField()
+    last_update_time = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    current_avg_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+    price_change_from_yesterday = serializers.DecimalField(max_digits=10, decimal_places=2)
+    max_price_30days = serializers.DecimalField(max_digits=10, decimal_places=2)
+    max_price_date_30days = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    min_price_30days = serializers.DecimalField(max_digits=10, decimal_places=2)
+    min_price_date_30days = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    weekly_trend = PriceTrendSerializer(many=True)
+    monthly_trend = PriceTrendSerializer(many=True)
+    price_unit = serializers.CharField(allow_null=True, required=False)  # 添加价格单位字段
 
 
 class PurchaseOrderDetailSerializer(serializers.ModelSerializer):
@@ -636,9 +657,9 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
                 quantity = item_data.get('quantity', 0) or item_data.get('return_quantity', 0)
                 # 确保quantity是Decimal类型
                 try:
-                    from decimal import Decimal
+                    from decimal import Decimal, ConversionSyntax
                     quantity = Decimal(str(quantity))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, ConversionSyntax):
                     from decimal import Decimal
                     quantity = Decimal('0')
                 subtotal = product.purchase_price * quantity
@@ -744,9 +765,9 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
                 quantity = item_data.get('quantity', 0)
                 # 确保quantity是有效的数字
                 try:
-                    from decimal import Decimal
+                    from decimal import Decimal, ConversionSyntax
                     quantity = Decimal(str(quantity))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, ConversionSyntax):
                     from decimal import Decimal
                     quantity = Decimal('0')
 
@@ -766,3 +787,25 @@ class PurchaseReturnOrderCreateSerializer(serializers.ModelSerializer):
             instance.save()
             
             return instance
+
+
+class PriceTrendSerializer(serializers.Serializer):
+    """价格趋势数据序列化器"""
+    date = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    avg_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+    low_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+    high_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+
+
+class ProductPriceSummarySerializer(serializers.Serializer):
+    """商品价格汇总数据序列化器"""
+    product_name = serializers.CharField()
+    last_update_time = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    current_avg_price = serializers.DecimalField(max_digits=10, decimal_places=2)
+    price_change_from_yesterday = serializers.DecimalField(max_digits=10, decimal_places=2)
+    max_price_30days = serializers.DecimalField(max_digits=10, decimal_places=2)
+    max_price_date_30days = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    min_price_30days = serializers.DecimalField(max_digits=10, decimal_places=2)
+    min_price_date_30days = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
+    weekly_trend = PriceTrendSerializer(many=True)
+    monthly_trend = PriceTrendSerializer(many=True)

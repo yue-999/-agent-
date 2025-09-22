@@ -1,3 +1,5 @@
+import datetime
+
 from dotenv import load_dotenv
 from rest_framework import generics
 from rest_framework import status
@@ -5,16 +7,19 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from PurchaseAI.utils.graph import procurement_agent
+import urllib.parse
 from user.index.pojo.userModels import CustomUser
 from PurchaseAI.utils.models import PurchaseOrder, PurchaseReturnOrder, Supplier, Product, PurchaseApproval, \
     PurchaseReturnApproval, ConversationSession, ConversationMessage
+from PurchaseAI.utils.price_history_models import ProductPriceHistory
 from PurchaseAI.utils.serializers import (
     PurchaseOrderListSerializer, PurchaseReturnOrderListSerializer,
     PurchaseOrderDetailSerializer, PurchaseReturnOrderDetailSerializer,
     SupplierSerializer, ProductSerializer, PurchaseOrderForReturnSerializer,
     PurchaseOrderCreateSerializer, PurchaseReturnOrderCreateSerializer, PurchaseApprovalSerializer,
     PurchaseReturnApprovalSerializer, ConversationCreateSerializer, ConversationSessionSerializer,
-    MessageCreateSerializer, ConversationMessageSerializer, QuerySerializer
+    MessageCreateSerializer, ConversationMessageSerializer, QuerySerializer,
+    ProductPriceSummarySerializer
 )
 
 load_dotenv()
@@ -386,3 +391,212 @@ def process_query(request):
         except ConversationSession.DoesNotExist:
             return Response({'error': '会话不存在'}, status=status.HTTP_404_NOT_FOUND)
     return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def product_price_history(request):
+    """
+    根据商品名称查询价格历史数据，返回周、月商品价格趋势
+    参数: product_name - 商品名称
+    """
+    # 导入decimal模块
+    from decimal import Decimal, ConversionSyntax
+    
+    # 辅助函数：处理包含逗号的价格字符串
+    def clean_price_string(price_str):
+        """移除价格字符串中的逗号，返回可转换为Decimal的字符串"""
+        if isinstance(price_str, str):
+            # 移除所有逗号
+            return price_str.replace(',', '')
+        return price_str
+    
+    # 获取商品名称并进行URL解码以支持中文参数
+    product_name_encoded = request.query_params.get('product_name')
+    product_name = urllib.parse.unquote(product_name_encoded) if product_name_encoded else None
+    
+    if not product_name:
+        return Response({'error': '商品名称不能为空'}, status=status.HTTP_400_BAD_REQUEST)
+    
+    try:
+        # 计算时间范围
+        today = datetime.date.today()
+        thirty_days_ago = today - datetime.timedelta(days=30)
+        seven_days_ago = today - datetime.timedelta(days=7)
+        one_day_ago = today - datetime.timedelta(days=1)
+        
+        # 查询指定商品的价格历史数据
+        product_data = ProductPriceHistory.objects.filter(product_name=product_name)
+        
+        if not product_data.exists():
+            return Response({'error': f'未找到商品 {product_name} 的价格历史数据'}, status=status.HTTP_404_NOT_FOUND)
+        
+        # 获取所有数据并按爬取时间排序
+        all_records = list(product_data.order_by('crawl_time'))
+        
+        # 获取最新数据
+        latest_data = all_records[-1] if all_records else None
+        
+        if not latest_data:
+            return Response({'error': f'未找到商品 {product_name} 的有效价格历史数据'}, status=status.HTTP_404_NOT_FOUND)
+        
+        # 计算今日均价，确保转换为Decimal类型
+        try:
+            today_avg_price = Decimal(clean_price_string(str(latest_data.avg_price)))
+        except (ValueError, TypeError, ConversionSyntax):
+            today_avg_price = Decimal('0.00')
+        
+        # 计算昨日均价（使用crawl_time字段过滤）
+        yesterday_avg_price = today_avg_price  # 默认值
+        yesterday_records = []
+        for item in all_records:
+            try:
+                # 直接使用crawl_time字段（DateTimeField类型）
+                if item.crawl_time.date() == one_day_ago:
+                    yesterday_records.append(item)
+            except Exception:
+                continue
+        
+        if yesterday_records:
+            # 取最新的一条昨日记录的价格，并转换为Decimal类型
+            try:
+                yesterday_avg_price = Decimal(clean_price_string(str(yesterday_records[-1].avg_price)))
+            except (ValueError, TypeError, ConversionSyntax):
+                yesterday_avg_price = today_avg_price
+        
+        # 计算价格变化
+        price_change = today_avg_price - yesterday_avg_price
+        
+        # 获取近30天数据（使用crawl_time字段过滤）
+        thirty_days_records = []
+        for item in all_records:
+            try:
+                if item.crawl_time.date() >= thirty_days_ago:
+                    thirty_days_records.append(item)
+            except Exception:
+                continue
+        
+        # 获取近30天最高价及时间
+        max_price_30days = Decimal('0.00')
+        max_price_date_30days = latest_data.crawl_time
+        if thirty_days_records:
+            # 使用自定义比较函数处理字符串价格值
+            def get_price_decimal(record, price_field):
+                try:
+                    return Decimal(clean_price_string(str(getattr(record, price_field))))
+                except (ValueError, TypeError, ConversionSyntax):
+                    return Decimal('0.00')
+                
+            max_price_record = max(thirty_days_records, key=lambda x: get_price_decimal(x, 'high_price'))
+            try:
+                max_price_30days = Decimal(clean_price_string(str(max_price_record.high_price)))
+            except (ValueError, TypeError, ConversionSyntax):
+                max_price_30days = Decimal('0.00')
+            # 直接使用数据库中的原始时间值，避免任何时区转换
+            max_price_date_30days = max_price_record.date_time
+        
+        # 获取近30天最低价及时间
+        min_price_30days = Decimal('0.00')
+        min_price_date_30days = latest_data.crawl_time
+        if thirty_days_records:
+            min_price_record = min(thirty_days_records, key=lambda x: get_price_decimal(x, 'low_price'))
+            try:
+                min_price_30days = Decimal(clean_price_string(str(min_price_record.low_price)))
+            except (ValueError, TypeError, ConversionSyntax):
+                min_price_30days = Decimal('0.00')
+            # 直接使用数据库中的原始时间值，避免任何时区转换
+            min_price_date_30days = min_price_record.date_time
+        
+        # 使用爬取时间作为最后更新时间
+        last_update_time = latest_data.crawl_time
+        
+        # 获取每周趋势数据（最近7天），使用crawl_time过滤
+        weekly_trend = []
+        for item in all_records:
+            try:
+                if item.crawl_time.date() >= seven_days_ago:
+                    # 转换所有价格字段为Decimal类型，先处理逗号
+                    try:
+                        avg_price_decimal = Decimal(clean_price_string(str(item.avg_price)))
+                    except (ValueError, TypeError, ConversionSyntax):
+                        avg_price_decimal = Decimal('0.00')
+                    
+                    try:
+                        low_price_decimal = Decimal(clean_price_string(str(item.low_price)))
+                    except (ValueError, TypeError, ConversionSyntax):
+                        low_price_decimal = Decimal('0.00')
+                    
+                    try:
+                        high_price_decimal = Decimal(clean_price_string(str(item.high_price)))
+                    except (ValueError, TypeError, ConversionSyntax):
+                        high_price_decimal = Decimal('0.00')
+                    
+                    # 直接使用数据库中的原始时间值，避免任何时区转换
+                    weekly_trend.append({
+                        'date': item.date_time,
+                        'avg_price': avg_price_decimal,
+                        'low_price': low_price_decimal,
+                        'high_price': high_price_decimal
+                    })
+            except Exception:
+                continue
+        
+        # 获取每月趋势数据（最近30天），使用crawl_time过滤
+        monthly_trend = []
+        for item in all_records:
+            try:
+                if item.crawl_time.date() >= thirty_days_ago:
+                    # 转换所有价格字段为Decimal类型，先处理逗号
+                    try:
+                        avg_price_decimal = Decimal(clean_price_string(str(item.avg_price)))
+                    except (ValueError, TypeError, ConversionSyntax):
+                        avg_price_decimal = Decimal('0.00')
+                    
+                    try:
+                        low_price_decimal = Decimal(clean_price_string(str(item.low_price)))
+                    except (ValueError, TypeError, ConversionSyntax):
+                        low_price_decimal = Decimal('0.00')
+                    
+                    try:
+                        high_price_decimal = Decimal(clean_price_string(str(item.high_price)))
+                    except (ValueError, TypeError, ConversionSyntax):
+                        high_price_decimal = Decimal('0.00')
+                    
+                    # 直接使用数据库中的原始时间值，避免任何时区转换
+                    monthly_trend.append({
+                        'date': item.date_time,
+                        'avg_price': avg_price_decimal,
+                        'low_price': low_price_decimal,
+                        'high_price': high_price_decimal
+                    })
+            except Exception:
+                continue
+        
+        # 构建响应数据，包含价格单位信息
+        response_data = {
+            'product_name': product_name,
+            'last_update_time': last_update_time,
+            'current_avg_price': today_avg_price,
+            'price_change_from_yesterday': price_change,
+            'max_price_30days': max_price_30days,
+            'max_price_date_30days': max_price_date_30days,
+            'min_price_30days': min_price_30days,
+            'min_price_date_30days': min_price_date_30days,
+            'weekly_trend': weekly_trend,
+            'monthly_trend': monthly_trend,
+            'price_unit': latest_data.tips  # 添加价格单位信息
+        }
+        
+        # 使用序列化器格式化响应数据
+        serializer = ProductPriceSummarySerializer(data=response_data)
+        if serializer.is_valid():
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        else:
+            # 记录序列化错误
+            import logging
+            logging.error(f"Serializer validation failed: {str(serializer.errors)}")
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+    except Exception as e:
+        import logging
+        logging.error(f"API error: {str(e)}")
+        return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
