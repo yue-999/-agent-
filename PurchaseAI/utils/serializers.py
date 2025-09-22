@@ -187,6 +187,7 @@ class ProductPriceSummarySerializer(serializers.Serializer):
     weekly_trend = PriceTrendSerializer(many=True)
     monthly_trend = PriceTrendSerializer(many=True)
     price_unit = serializers.CharField(allow_null=True, required=False)  # 添加价格单位字段
+    news_analysis = serializers.DictField(required=False, allow_null=True)  # 添加新闻分析字段
 
 
 class PurchaseOrderDetailSerializer(serializers.ModelSerializer):

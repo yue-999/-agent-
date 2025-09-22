@@ -8,7 +8,7 @@ from .views import (
     # 采购推荐助手API
     create_conversation, get_conversation_history, get_user_conversations, create_message,
     # 价格历史API
-    product_price_history
+    product_price_history,
 )
 
 urlpatterns = [
@@ -39,5 +39,4 @@ urlpatterns = [
     
     # 价格历史API
     path('product-price-history/', product_price_history, name='product-price-history'),
-
 ]

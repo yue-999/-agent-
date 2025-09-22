@@ -30,9 +30,25 @@ load_dotenv(os.path.join(BASE_DIR, 'PurchaseAI', '.env'))
 SECRET_KEY = 'django-insecure-ryv2%e5wktljkt@py6=p!+-)4_g8q@iabo*5h%t5)fjdb6#cd='
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+# 根据环境变量设置DEBUG模式，默认为开发模式
+DEBUG = os.getenv('DJANGO_DEBUG', 'True').lower() == 'true'
 
-ALLOWED_HOSTS = ['*']
+# 生产环境配置
+if not DEBUG:
+    # 生产环境的主机配置
+    ALLOWED_HOSTS = os.getenv('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+    # 安全设置
+    SECURE_SSL_REDIRECT = True
+    SECURE_HSTS_SECONDS = 31536000  # 1年
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    SECURE_BROWSER_XSS_FILTER = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+else:
+    # 开发环境配置
+    ALLOWED_HOSTS = ['*']
 
 TIME_ZONE = 'Asia/Shanghai'  # 设置为北京时区
 USE_TZ = True  # 启用时区支持
