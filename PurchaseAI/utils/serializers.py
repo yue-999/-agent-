@@ -186,8 +186,22 @@ class ProductPriceSummarySerializer(serializers.Serializer):
     min_price_date_30days = serializers.DateTimeField(format="%Y-%m-%d %H:%M:%S")
     weekly_trend = PriceTrendSerializer(many=True)
     monthly_trend = PriceTrendSerializer(many=True)
+    
+    # 新增的价格分析字段
+    price_performance = serializers.DictField(required=False)
+    price_comparison = serializers.ListField(required=False, child=serializers.DictField())
+    price_extremes = serializers.DictField(required=False)
+    price_volatility = serializers.DictField(required=False)
+    price_distribution = serializers.ListField(required=False, child=serializers.DictField())
     price_unit = serializers.CharField(allow_null=True, required=False)  # 添加价格单位字段
     news_analysis = serializers.DictField(required=False, allow_null=True)  # 添加新闻分析字段
+    
+    # 新增的价格分析字段
+    price_performance = serializers.DictField(required=False)
+    price_comparison = serializers.ListField(required=False, child=serializers.DictField())
+    price_extremes = serializers.DictField(required=False)
+    price_volatility = serializers.DictField(required=False)
+    price_distribution = serializers.ListField(required=False, child=serializers.DictField())
 
 
 class PurchaseOrderDetailSerializer(serializers.ModelSerializer):

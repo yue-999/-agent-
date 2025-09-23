@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from PurchaseAI.utils.graph import procurement_agent
 import urllib.parse
 from django.conf import settings
+import datetime
 
 from PurchaseAI.utils.news import search_item_news, extract_and_classify_factors, generate_factor_chart
 from user.index.pojo.userModels import CustomUser
@@ -405,6 +406,7 @@ def product_price_history(request):
     """
     # 导入decimal模块
     from decimal import Decimal, ConversionSyntax
+    import statistics
     
     # 辅助函数：处理包含逗号的价格字符串
     def clean_price_string(price_str):
@@ -427,6 +429,12 @@ def product_price_history(request):
         thirty_days_ago = today - datetime.timedelta(days=30)
         seven_days_ago = today - datetime.timedelta(days=7)
         one_day_ago = today - datetime.timedelta(days=1)
+        one_week_ago = today - datetime.timedelta(days=7)
+        one_month_ago = today - datetime.timedelta(days=30)
+        
+        # 今年开始日期
+        current_year = today.year
+        year_start_date = datetime.date(current_year, 1, 1)
         
         # 查询指定商品的价格历史数据
         product_data = ProductPriceHistory.objects.filter(product_name=product_name)
@@ -574,25 +582,223 @@ def product_price_history(request):
                     })
             except Exception:
                 continue
-
+        
+        # 1. 价格历史表现分析（近7天的涨跌情况）
+        price_performance = {
+            'up_days': 0,
+            'down_days': 0,
+            'trend': 'stable',
+            'description': ''
+        }
+        
+        if len(weekly_trend) > 1:
+            # 按日期排序
+            sorted_weekly = sorted(weekly_trend, key=lambda x: x['date'])
+            for i in range(1, len(sorted_weekly)):
+                prev_price = sorted_weekly[i-1]['avg_price']
+                current_price = sorted_weekly[i]['avg_price']
+                if current_price > prev_price:
+                    price_performance['up_days'] += 1
+                elif current_price < prev_price:
+                    price_performance['down_days'] += 1
+            
+            # 判断趋势
+            if price_performance['up_days'] > price_performance['down_days']:
+                price_performance['trend'] = 'up'
+                price_performance['description'] = f'近7天{price_performance["up_days"]}涨{price_performance["down_days"]}跌，呈上涨趋势'
+            elif price_performance['up_days'] < price_performance['down_days']:
+                price_performance['trend'] = 'down'
+                price_performance['description'] = f'近7天{price_performance["up_days"]}涨{price_performance["down_days"]}跌，呈下跌趋势'
+            else:
+                price_performance['description'] = f'近7天{price_performance["up_days"]}涨{price_performance["down_days"]}跌，呈平稳趋势'
+        
+        # 2. 历史价格对比（上周同期和上月同期）
+        price_comparison = []
+        
+        # 查找上周同期数据
+        one_week_ago_records = [r for r in all_records if r.crawl_time.date() == one_week_ago]
+        if one_week_ago_records:
+            try:
+                week_ago_price = Decimal(clean_price_string(str(one_week_ago_records[-1].avg_price)))
+                week_change_percent = ((today_avg_price - week_ago_price) / week_ago_price * 100) if week_ago_price > 0 else 0
+                week_change_sign = '↑' if week_change_percent > 0 else '↓'
+                
+                price_comparison.append({
+                    'period': '与上周同期对比',
+                    'date': one_week_ago_records[-1].date_time,
+                    'change_sign': week_change_sign,
+                    'change_percent': abs(round(week_change_percent, 2)),
+                    'base_price': week_ago_price
+                })
+            except Exception:
+                pass
+        
+        # 查找上月同期数据
+        one_month_ago_records = [r for r in all_records if r.crawl_time.date() == one_month_ago]
+        if one_month_ago_records:
+            try:
+                month_ago_price = Decimal(clean_price_string(str(one_month_ago_records[-1].avg_price)))
+                month_change_percent = ((today_avg_price - month_ago_price) / month_ago_price * 100) if month_ago_price > 0 else 0
+                month_change_sign = '↑' if month_change_percent > 0 else '↓'
+                
+                price_comparison.append({
+                    'period': '与上月同期对比',
+                    'date': one_month_ago_records[-1].date_time,
+                    'change_sign': month_change_sign,
+                    'change_percent': abs(round(month_change_percent, 2)),
+                    'base_price': month_ago_price
+                })
+            except Exception:
+                pass
+        
+        # 3. 价格极值记录（今年以来的最高价和最低价）
+        year_records = [r for r in all_records if r.crawl_time.date() >= year_start_date]
+        price_extremes = {
+            'year_high': {
+                'price': Decimal('0.00'),
+                'date': '',
+                'percentage': 0,
+                'formatted_price': '0元/吨'
+            },
+            'year_low': {
+                'price': Decimal('0.00'),
+                'date': '',
+                'percentage': 0,
+                'formatted_price': '0元/吨'
+            }
+        }
+        
+        if year_records:
+            # 计算今年最高价
+            def get_high_price(record):
+                try:
+                    return Decimal(clean_price_string(str(record.high_price)))
+                except Exception:
+                    return Decimal('0.00')
+            
+            def get_low_price(record):
+                try:
+                    return Decimal(clean_price_string(str(record.low_price)))
+                except Exception:
+                    return Decimal('0.00')
+            
+            year_high_record = max(year_records, key=get_high_price)
+            year_low_record = min(year_records, key=get_low_price)
+            
+            try:
+                year_high_price = Decimal(clean_price_string(str(year_high_record.high_price)))
+                year_low_price = Decimal(clean_price_string(str(year_low_record.low_price)))
+                
+                # 计算与当前价格的百分比差异
+                high_percentage = ((year_high_price - today_avg_price) / today_avg_price * 100) if today_avg_price > 0 else 0
+                low_percentage = ((today_avg_price - year_low_price) / today_avg_price * 100) if today_avg_price > 0 else 0
+                
+                # 格式化价格（使用数据库中的单位信息）
+                price_unit = latest_data.tips if latest_data.tips else '元/吨'
+                
+                price_extremes['year_high'] = {
+                    'price': year_high_price,
+                    'date': year_high_record.date_time,
+                    'percentage': round(high_percentage, 2),
+                    'formatted_price': f'{year_high_price} {price_unit}'
+                }
+                
+                price_extremes['year_low'] = {
+                    'price': year_low_price,
+                    'date': year_low_record.date_time,
+                    'percentage': round(low_percentage, 2),
+                    'formatted_price': f'{year_low_price} {price_unit}'
+                }
+            except Exception:
+                pass
+        
+        # 4. 价格波动分析（最近30天）
+        price_volatility = {
+            'current_price': today_avg_price,
+            'amplitude_percent': 0,
+            'standard_deviation': 0
+        }
+        
+        if thirty_days_records:
+            try:
+                # 计算价格振幅百分比
+                price_list = []
+                for record in thirty_days_records:
+                    try:
+                        price = Decimal(clean_price_string(str(record.avg_price)))
+                        if price > 0:
+                            price_list.append(float(price))
+                    except Exception:
+                        continue
+                
+                if price_list:
+                    # 计算标准差
+                    std_dev = statistics.stdev(price_list) if len(price_list) > 1 else 0
+                    
+                    # 计算振幅百分比
+                    max_price = max(price_list)
+                    min_price = min(price_list)
+                    avg_price = statistics.mean(price_list)
+                    amplitude = ((max_price - min_price) / avg_price * 100) if avg_price > 0 else 0
+                    
+                    price_volatility = {
+                        'current_price': today_avg_price,
+                        'amplitude_percent': round(amplitude, 2),
+                        'standard_deviation': round(std_dev, 2)
+                    }
+            except Exception:
+                pass
+        
+        # 5. 价格区间分布列表
+        price_distribution = []
+        
+        if thirty_days_records:
+            try:
+                # 收集所有有效价格
+                valid_prices = []
+                for record in thirty_days_records:
+                    try:
+                        price = Decimal(clean_price_string(str(record.avg_price)))
+                        if price > 0:
+                            valid_prices.append(float(price))
+                    except Exception:
+                        continue
+                
+                if valid_prices:
+                    # 计算价格区间（简单分为5个区间）
+                    min_valid_price = min(valid_prices)
+                    max_valid_price = max(valid_prices)
+                    price_range = max_valid_price - min_valid_price
+                    interval_size = price_range / 5
+                    
+                    # 初始化区间计数器
+                    intervals = [(min_valid_price + i*interval_size, min_valid_price + (i+1)*interval_size) for i in range(5)]
+                    interval_counts = [0] * 5
+                    
+                    # 统计每个区间的天数
+                    for price in valid_prices:
+                        for i, (lower, upper) in enumerate(intervals):
+                            if lower <= price < upper:
+                                interval_counts[i] += 1
+                                break
+                        # 处理最大值
+                        if price == max_valid_price:
+                            interval_counts[-1] += 1
+                    
+                    # 构建区间分布数据
+                    for i, (lower, upper) in enumerate(intervals):
+                        price_distribution.append({
+                            'interval': f'{round(lower, 2)}-{round(upper, 2)}',
+                            'days': interval_counts[i]
+                        })
+            except Exception:
+                pass
+        
         # 集成新闻搜索和影响因素分析功能
         # 搜索相关新闻
-        news_result = search_item_news(product_name)
+        news_data = search_item_news(product_name)
         
-        # 将JSON字符串转换为Python字典，以便序列化器正确处理
-        import json
         import logging
-        try:
-            news_data = json.loads(news_result)
-            # logging.info(f"成功解析news_data: {news_data}")
-            # 确保news_data不是空的
-            if not news_data:
-                news_data = {"test_data": "这是一条测试新闻分析数据", "timestamp": datetime.now().isoformat()}
-                logging.info(f"news_data为空，已添加默认测试数据")
-        except (json.JSONDecodeError, TypeError) as e:
-            # 如果JSON解析失败，使用包含测试数据的字典
-            news_data = {"test_data": "这是一条测试新闻分析数据（解析失败）", "error": str(e), "timestamp": datetime.now().isoformat()}
-            logging.error(f"JSON解析失败: {str(e)}, news_result: {news_result}")
         
         # 构建响应数据，包含价格单位信息和新闻分析结果
         response_data = {
@@ -607,11 +813,14 @@ def product_price_history(request):
             'min_price_date_30days': min_price_date_30days,
             'weekly_trend': weekly_trend,
             'monthly_trend': monthly_trend,
-            'price_unit': latest_data.tips  # 添加价格单位信息
+            'price_unit': latest_data.tips,  # 添加价格单位信息
+            # 新增的数据分析字段
+            'price_performance': price_performance,
+            'price_comparison': price_comparison,
+            'price_extremes': price_extremes,
+            'price_volatility': price_volatility,
+            'price_distribution': price_distribution
         }
-
-        # 临时绕过序列化器，直接返回响应数据进行测试
-        # logging.info(f"直接返回response_data，包含news_analysis_data: {response_data.get('news_analysis_data')}")
         return Response(response_data, status=status.HTTP_200_OK)
     except Exception as e:
         import logging
