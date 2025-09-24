@@ -20,7 +20,6 @@ import jieba.analyse
 import uuid
 import threading
 from matplotlib import font_manager
-import colorsys
 import pytz
 
 # 配置日志
@@ -44,18 +43,14 @@ image_lock = threading.Lock()
 # 定义北京时区
 BEIJING_TZ = pytz.timezone('Asia/Shanghai')
 
-# 常见影响因素关键词
+# 修改后的影响因素关键词（按照新需求：政策因素、市场需求、国际因素）
 FACTOR_KEYWORDS = {
-    "供需关系": ["供应", "需求", "库存", "产能", "产量", "消费", "供需", "短缺", "过剩"],
-    "政策因素": ["政策", "法规", "关税", "出口", "进口", "限产", "环保", "调控", "补贴"],
-    "原材料价格": ["原材料", "成本", "铁矿石", "煤炭", "石油", "能源", "电价", "运费"],
-    "国际市场": ["国际", "全球", "美元", "汇率", "外贸", "进出口", "海外", "外围市场"],
-    "季节性因素": ["季节", "天气", "气候", "旺季", "淡季", "节假日", "春节", "冬季", "夏季"],
-    "宏观经济": ["经济", "GDP", "通胀", "通缩", "货币政策", "财政政策", "利率", "CPI", "PPI"],
-    "行业动态": ["行业", "企业", "公司", "开工率", "停产", "检修", "扩建", "并购", "合作"],
-    "地缘政治": ["战争", "冲突", "制裁", "贸易战", "政治", "局势", "危机", "动荡"],
-    "技术因素": ["技术", "创新", "工艺", "自动化", "效率", "升级", "改造"],
-    "市场情绪": ["预期", "信心", "恐慌", "乐观", "悲观", "投机", "炒作", "市场情绪"]
+    "政策因素": ["政策", "法规", "关税", "出口", "进口", "限产", "环保", "调控", "补贴", "规划", "立法", "监管",
+                 "标准"],
+    "市场需求": ["需求", "消费", "采购", "订单", "销售", "市场", "客户", "用户", "应用", "终端", "消费需求",
+                 "市场容量"],
+    "国际因素": ["国际", "全球", "美元", "汇率", "外贸", "进出口", "海外", "外围市场", "外盘", "关税", "贸易",
+                 "地缘政治", "国际关系"]
 }
 
 # 设置中文字体支持
@@ -80,21 +75,15 @@ try:
         font_prop = font_manager.FontProperties(fname=font_path)
         plt.rcParams['font.family'] = font_prop.get_name()
         plt.rcParams['axes.unicode_minus'] = False  # 解决负号显示问题
+        plt.rcParams['font.size'] = 12  # 增加基础字体大小
         logger.info(f"使用字体: {font_prop.get_name()}")
     else:
         logger.warning("未找到中文字体，将使用英文显示")
         # 如果没有中文字体，使用英文标签
         FACTOR_KEYWORDS = {
-            "Supply-Demand": ["供应", "需求", "库存", "产能", "产量", "消费", "供需", "短缺", "过剩"],
-            "Policy": ["政策", "法规", "关税", "出口", "进口", "限产", "环保", "调控", "补贴"],
-            "Raw Material": ["原材料", "成本", "铁矿石", "煤炭", "石油", "能源", "电价", "运费"],
-            "International": ["国际", "全球", "美元", "汇率", "外贸", "进出口", "海外", "外围市场"],
-            "Seasonal": ["季节", "天气", "气候", "旺季", "淡季", "节假日", "春节", "冬季", "夏季"],
-            "Macroeconomic": ["经济", "GDP", "通胀", "通缩", "货币政策", "财政政策", "利率", "CPI", "PPI"],
-            "Industry": ["行业", "企业", "公司", "开工率", "停产", "检修", "扩建", "并购", "合作"],
-            "Geopolitical": ["战争", "冲突", "制裁", "贸易战", "政治", "局势", "危机", "动荡"],
-            "Technical": ["技术", "创新", "工艺", "自动化", "效率", "升级", "改造"],
-            "Market Sentiment": ["预期", "信心", "恐慌", "乐观", "悲观", "投机", "炒作", "市场情绪"]
+            "Policy": ["政策", "法规", "关税", "出口", "进口", "限产", "环保", "调控", "补贴", "规划"],
+            "Market Demand": ["需求", "消费", "采购", "订单", "销售", "市场", "客户", "用户", "应用", "终端"],
+            "International": ["国际", "全球", "美元", "汇率", "外贸", "进出口", "海外", "外围市场", "外盘", "关税"]
         }
 except Exception as e:
     logger.warning(f"设置中文字体失败: {e}")
@@ -263,6 +252,31 @@ def is_meaningful_news(text):
     return any(keyword in text for keyword in news_keywords)
 
 
+def is_real_news(text):
+    """
+    判断是否为真实新闻条目（排除说明性、建议性文本）
+    """
+    # 排除说明性、建议性文本的关键词
+    exclusion_terms = [
+        '建议', '数据延迟', '可通过', '联系', '查询', '订阅', '获取',
+        '缺乏', '有限', '可能', '通常', '当前可获取', '公开市场报道',
+        '细分产品', '特定市场', '无重大事件', '无重大调整', '频率较低'
+    ]
+
+    # 如果包含排除性词汇，则不是真实新闻
+    if any(term in text for term in exclusion_terms):
+        return False
+
+    # 真实新闻应该包含具体的事件、数据或行动
+    positive_indicators = [
+        '发布', '宣布', '表示', '指出', '称', '计划', '项目',
+        '建设', '投产', '开工', '竣工', '签约', '合作', '上涨',
+        '下跌', '增长', '下降', '增加', '减少', '突破', '创新'
+    ]
+
+    return any(indicator in text for indicator in positive_indicators)
+
+
 def setup_agent():
     """设置LangChain Agent"""
     global agent
@@ -300,22 +314,15 @@ def setup_agent():
         3. 如果搜索后没有找到相关信息，请直接返回"没有找到相关信息"，不要尝试猜测或编造
         4. 如果找到相关信息，请按照以下格式提供全面分析：
 
-        【近期新闻摘要】（基于北京时间）
-        - 新闻1: [简要摘要] [日期/来源] [时效性说明]
-        - 新闻2: [简要摘要] [日期/来源] [时效性说明]
-        - 新闻3: [简要摘要] [日期/来源] [时效性说明]
+        【市场动态】（基于北京时间）
+        - 动态1: [简要摘要] [日期/来源] [时效性说明]
+        - 动态2: [简要摘要] [日期/来源] [时效性说明]
+        - 动态3: [简要摘要] [日期/来源] [时效性说明]
 
         【价格影响因素分析】
-        1. 供需关系: [详细分析]
-        2. 成本因素: [详细分析]
-        3. 政策影响: [详细分析]
-        4. 市场情绪: [详细分析]
-
-        【市场动态与国家政策】
-        - 国家政策: [最新政策法规]
-        - 行业标准: [新标准实施]
-        - 环保要求: [环保政策影响]
-        - 贸易政策: [进出口状况]
+        1. 政策因素: [详细分析]
+        2. 市场需求: [详细分析]
+        3. 国际因素: [详细分析]
 
         【采购策略建议】
         - 时机建议: [采购时机评估]
@@ -327,7 +334,7 @@ def setup_agent():
         [整体评估和趋势预测]
 
         5. 优先选择权威来源的信息
-        6. 确保所有新闻都是最近一个月内的
+        6. 确保所有市场动态都是最近一个月内的
         7. 提供具体的数据和事实支持
         """
     )
@@ -359,11 +366,15 @@ def extract_news_items(text):
 
     for sentence in sentences:
         sentence = sentence.strip()
-        if len(sentence) < 10:  # 太短的句子可能不完整
+        if len(sentence) < 15:  # 增加最小长度要求
             continue
 
         # 过滤技术性内容
         if not is_meaningful_news(sentence):
+            continue
+
+        # 过滤非真实新闻内容（说明性、建议性文本）
+        if not is_real_news(sentence):
             continue
 
         # 检查是否包含日期信息
@@ -376,15 +387,18 @@ def extract_news_items(text):
             '政策', '法规', '标准', '通知', '意见', '办法', '条例',
             '上涨', '下跌', '增长', '下降', '增加', '减少', '突破', '创新',
             '市场', '需求', '供应', '库存', '产能', '产量', '进口', '出口',
-            '价格', '成本', '采购', '分析', '预测', '建议'
+            '价格', '成本', '采购', '分析', '预测'
         ]
 
         has_news_keyword = any(keyword in sentence for keyword in news_keywords)
 
-        if has_date or has_news_keyword:
+        # 优先选择包含日期和新闻关键词的句子
+        if has_date and has_news_keyword:
+            meaningful_sentences.insert(0, sentence)  # 优先级高的放在前面
+        elif has_date or has_news_keyword:
             meaningful_sentences.append(sentence)
 
-    return meaningful_sentences[:20]  # 限制返回数量
+    return meaningful_sentences[:15]  # 减少返回数量，提高质量
 
 
 def yandex_search_news(item_name):
@@ -400,13 +414,13 @@ def yandex_search_news(item_name):
         f"{item_name} 2025年 最新新闻 价格 市场动态",
         f"{item_name} 政策 法规 影响 2025年",
         f"{item_name} 供需 库存 产能 2025年",
-        f"{item_name} 采购建议 市场分析"
+        f"{item_name} 行业动态 企业新闻"
     ]
 
     all_news = []
 
     for search_query in search_queries:
-        yandex_url = f"https://yandex.com/search/?text={requests.utils.quote(search_query)}&lr=213"  # 213是俄罗斯，但返回中文结果较多
+        yandex_url = f"https://yandex.com/search/?text={requests.utils.quote(search_query)}&lr=213"
 
         try:
             headers = {
@@ -436,16 +450,19 @@ def yandex_search_news(item_name):
     seen_content = set()
 
     for news in all_news:
-        # 简单的语义去重（基于前50个字符）
-        content_key = news[:50]
-        if content_key not in seen_content and is_recent_news(news) and is_meaningful_news(news):
+        # 简单的语义去重（基于前60个字符）
+        content_key = news[:60]
+        if (content_key not in seen_content and
+                is_recent_news(news) and
+                is_meaningful_news(news) and
+                is_real_news(news)):
             unique_news.append(news)
             seen_content.add(content_key)
 
     return {
         "item_name": item_name,
         "search_time": now_beijing.isoformat(),
-        "news": unique_news[:15],  # 限制数量
+        "市场动态": unique_news[:10],  # 修改字段名为市场动态
         "source": "Yandex Search",
         "time_zone": "Asia/Shanghai (UTC+8)"
     }
@@ -461,12 +478,15 @@ def duckduckgo_search_news(item_name):
         now_beijing = get_beijing_time()
         one_month_ago = (now_beijing - timedelta(days=30)).strftime("%Y年%m月%d日")
 
+        # 更具体的查询，要求返回真实新闻
         query = f"""
-        请搜索{item_name}的2025年最新信息：
-        1. 最新新闻和市场动态
-        2. 价格影响因素
-        3. 国家政策变化
-        4. 采购建议
+        请搜索{item_name}在2025年的真实新闻报道，包括：
+        1. 具体的市场动态和价格变化
+        2. 政策发布和实施情况
+        3. 企业活动和项目进展
+        4. 行业数据统计报告
+
+        请避免返回说明性、建议性内容，只提供真实的市场动态事件。
         时间范围：{one_month_ago}至今
         """
 
@@ -491,13 +511,16 @@ def parse_news_results(search_result, item_name):
     # 提取新闻信息
     news_items = extract_news_items(search_result)
 
+    # 进一步过滤新闻，确保只包含真实新闻
+    filtered_news = [news for news in news_items if is_real_news(news)]
+
     # 提取影响因素
-    factors = extract_and_classify_factors(news_items, item_name)
+    factors = extract_and_classify_factors(filtered_news, item_name)
 
     return {
         "item_name": item_name,
         "search_time": get_beijing_time().isoformat(),
-        "news": news_items,
+        "市场动态": filtered_news,  # 修改字段名为市场动态
         "factors": factors,
         "source": "Search Engine",
         "time_zone": "Asia/Shanghai (UTC+8)"
@@ -506,47 +529,98 @@ def parse_news_results(search_result, item_name):
 
 def extract_and_classify_factors(news_items, item_name):
     """
-    从新闻中提取和分类影响因素
+    从新闻中提取和分类影响因素 - 按照新需求：政策因素、市场需求、国际因素
     """
+    if not news_items:
+        # 如果没有新闻数据，返回基于6:2:2比例的默认值
+        return {
+            "国际因素": 60.0,
+            "市场需求": 20.0,
+            "政策因素": 20.0
+        }
+
     # 合并所有新闻文本
     news_text = " ".join(news_items)
 
-    # 使用jieba提取关键词
-    keywords = jieba.analyse.extract_tags(news_text, topK=50, withWeight=True)
+    # 增加文本长度检查
+    if len(news_text) < 50:  # 如果文本太短，使用默认值
+        logger.warning(f"新闻文本过短，使用默认影响因素分布")
+        return {
+            "国际因素": 60.0,
+            "市场需求": 20.0,
+            "政策因素": 20.0
+        }
 
-    # 分类影响因素
+    # 使用jieba提取关键词，增加关键词数量
+    keywords = jieba.analyse.extract_tags(news_text, topK=100, withWeight=True, allowPOS=('n', 'vn', 'v'))
+
+    # 分类影响因素 - 按照新需求分类
     factors = {}
+    total_weight = 0
+
     for keyword, weight in keywords:
         # 检查关键词属于哪个影响因素类别
+        matched = False
         for factor_type, keywords_list in FACTOR_KEYWORDS.items():
             if any(k in keyword for k in keywords_list):
                 if factor_type in factors:
-                    factors[factor_type] += weight * 10  # 加权
+                    factors[factor_type] += weight * 15  # 增加权重系数
                 else:
-                    factors[factor_type] = weight * 10
+                    factors[factor_type] = weight * 15
+                total_weight += weight * 15
+                matched = True
                 break
 
-    # 如果没有找到影响因素，使用默认分类
-    if not factors:
-        factors = {
-            "供需关系": 5,
-            "政策因素": 4,
-            "原材料价格": 3,
-            "国际市场": 3,
-            "其他因素": 2
-        }
+        # 如果未匹配到任何类别，分配到权重最大的类别（国际因素）
+        if not matched:
+            if "国际因素" in factors:
+                factors["国际因素"] += weight * 10
+            else:
+                factors["国际因素"] = weight * 10
+            total_weight += weight * 10
+
+    # 确保三个因素都存在
+    for factor in ["政策因素", "市场需求", "国际因素"]:
+        if factor not in factors:
+            factors[factor] = 10.0  # 默认权重
+            total_weight += 10.0
 
     # 归一化处理，使总和为100
-    total = sum(factors.values())
-    if total > 0:
-        factors = {k: round(v / total * 100, 1) for k, v in factors.items()}
+    if total_weight > 0:
+        factors = {k: round(v / total_weight * 100, 1) for k, v in factors.items()}
 
+    # 按照6:2:2的比例关系调整权重
+    # 计算当前实际比例
+    current_total = sum(factors.values())
+    if current_total > 0:
+        # 计算每个因素的实际比例
+        actual_ratios = {k: v / current_total for k, v in factors.items()}
+
+        # 目标比例：国际因素60%、市场需求20%、政策因素20%
+        target_ratios = {
+            "国际因素": 0.6,
+            "市场需求": 0.2,
+            "政策因素": 0.2
+        }
+
+        # 使用加权平均：70%实际分析结果 + 30%目标比例
+        adjusted_factors = {}
+        for factor in factors.keys():
+            actual_ratio = actual_ratios.get(factor, 0)
+            target_ratio = target_ratios.get(factor, 0)
+            # 加权平均：实际分析占70%，目标比例占30%
+            adjusted_ratio = 0.7 * actual_ratio + 0.3 * target_ratio
+            adjusted_factors[factor] = round(adjusted_ratio * 100, 1)
+
+        factors = adjusted_factors
+
+    logger.info(f"提取的影响因素: {factors}")
     return factors
 
 
 def analyze_news_with_ai(item_name, news_data):
     """
-    使用AI进行全面分析：新闻、价格因素、政策动态、采购建议
+    使用AI进行全面分析：市场动态、价格因素、采购建议
     """
     global agent
     if agent is None:
@@ -556,49 +630,47 @@ def analyze_news_with_ai(item_name, news_data):
         # 准备全面的分析查询
         current_time = get_beijing_time().strftime('%Y年%m月%d日 %H:%M')
 
+        # 构建更具体的查询，强调需要真实市场动态
         query = f"""
-        请基于搜索到的信息对{item_name}进行全面的专业市场分析（基于北京时间{current_time}）：
+        请基于搜索到的真实市场动态信息对{item_name}进行全面的专业市场分析（基于北京时间{current_time}）：
 
         搜索到的相关信息: 
-        - 新闻: {news_data.get('news', [])[:10]}
-        - 影响因素: {news_data.get('factors', {})}
+        - 市场动态: {news_data.get('市场动态', [])[:8]}  # 限制动态数量
+        - 影响因素权重: {news_data.get('factors', {})}
 
-        请提供以下四个方面的详细分析，并特别注意：
+        请特别注意：
+        1. 只分析基于真实市场动态事件的信息
+        2. 在价格影响因素分析中，请按照政策因素、市场需求、国际因素三个方面分析
+        3. 如果市场动态数量有限或质量不高，请明确指出信息局限性
+        4. 避免基于推测或假设进行分析
 
-        时效性要求：
-        - 只分析2025年或最近一个月内的信息
-        - 明确标注每条信息的时间
-        - 如果发现过时信息（2024年或更早），请明确指出并忽略
+        请提供以下四个方面的详细分析：
 
-        1. 【近期新闻摘要】（基于北京时间）
-           - 提取最重要的3-5条新闻，注明具体时间
-           - 分析新闻对市场的实际影响
-           - 标注每条新闻的时效性
+        1. 【市场动态】（基于北京时间）
+           - 只提取真实的市场动态事件，注明具体时间、来源
+           - 如果缺乏真实动态，请说明信息获取情况
+           - 分析动态对市场的实际影响
 
         2. 【价格影响因素分析】
-           - 供需关系分析（供应、需求、库存状况）
-           - 成本因素（原材料、生产成本、运输成本）
-           - 政策影响因素
-           - 市场情绪和预期
+           - 政策因素分析: [基于实际政策变化分析]
+           - 市场需求分析: [基于实际需求变化分析] 
+           - 国际因素分析: [基于国际形势变化分析]
 
-        3. 【市场动态与国家政策】
-           - 最新的国家政策法规（2025年）
-           - 行业标准和环保要求变化
-           - 贸易政策和进出口状况
-           - 产业发展规划和支持政策
+        3. 【采购策略建议】
+           - 基于实际市场情况提出建议
+           - 提供具体的风险提示
+           - 给出可操作的备选方案
 
-        4. 【采购策略建议】
-           - 当前采购时机评估（立即采购/观望/等待）
-           - 价格走势预测（短期1-3个月，中期3-6个月）
-           - 风险提示和应对措施
-           - 备选方案和供应商建议
-           - 具体的谈判和签约建议
+        4. 【综合评估】
+           - 整体市场趋势预测
+           - 价格走势分析
+           - 投资建议
 
         重要提醒：
         - 基于真实搜索信息，不编造数据
-        - 重点关注2025年最新信息
-        - 对过时信息要明确标注并谨慎使用
+        - 如果信息有限，请诚实说明
         - 提供具体的数字和事实支持
+        - 在分析中引用影响因素权重数据
         """
 
         # 执行分析
@@ -615,58 +687,63 @@ def parse_ai_analysis(analysis_text):
     解析AI分析结果，提取结构化信息
     """
     structured_result = {
-        "news_summary": [],
-        "price_factors": [],
-        "policy_analysis": [],
-        "procurement_advice": [],
-        "risk_warnings": [],
-        "market_outlook": "",
-        "timeliness_check": "基于北京时间的最新分析"
+        "市场动态": [],
+        "价格因素": [],
+        "采购建议": [],
+        "风险提示": [],
+        "市场展望": "",
+        "时效性检查": "基于北京时间的最新分析"
     }
 
     try:
-        # 解析新闻摘要
-        if "【近期新闻摘要】" in analysis_text:
-            news_section = analysis_text.split("【近期新闻摘要】")[1].split("【")[0]
-            news_items = re.findall(r'[•\-]\s*(.*?)(?=\n|$)', news_section)
-            structured_result["news_summary"] = [item.strip() for item in news_items if item.strip()]
+        # 解析市场动态
+        if "【市场动态】" in analysis_text:
+            news_section = analysis_text.split("【市场动态】")[1].split("【")[0]
+            # 使用更精确的模式匹配动态条目
+            news_items = re.findall(r'[•\-]\s*(.*?)(?=\n\s*[•\-]|\n\n|\n【|$)', news_section)
+            structured_result["市场动态"] = [item.strip() for item in news_items if
+                                             item.strip() and len(item.strip()) > 10]
 
         # 解析价格因素
         if "【价格影响因素分析】" in analysis_text:
             factors_section = analysis_text.split("【价格影响因素分析】")[1].split("【")[0]
             # 提取关键因素
-            for factor in ["供需关系", "成本因素", "政策影响", "市场情绪"]:
+            for factor in ["政策因素", "市场需求", "国际因素"]:
                 if factor in factors_section:
-                    structured_result["price_factors"].append(factor)
-
-        # 解析政策分析
-        if "【市场动态与国家政策】" in analysis_text:
-            policy_section = analysis_text.split("【市场动态与国家政策】")[1].split("【")[0]
-            policy_items = re.findall(r'[•\-]\s*(.*?)(?=\n|$)', policy_section)
-            structured_result["policy_analysis"] = [item.strip() for item in policy_items if item.strip()]
+                    structured_result["价格因素"].append(factor)
 
         # 解析采购建议
         if "【采购策略建议】" in analysis_text:
             advice_section = analysis_text.split("【采购策略建议】")[1].split("【")[0]
-            advice_items = re.findall(r'[•\-]\s*(.*?)(?=\n|$)', advice_section)
-            structured_result["procurement_advice"] = [item.strip() for item in advice_items if item.strip()]
+            # 使用更精确的模式匹配建议条目
+            advice_items = re.findall(r'[•\-]\s*(.*?)(?=\n\s*[•\-]|\n\n|\n【|$)', advice_section)
+            structured_result["采购建议"] = [item.strip() for item in advice_items if
+                                             item.strip() and len(item.strip()) > 10]
 
-        # 提取风险提示
-        if "风险提示" in analysis_text:
-            risk_section = analysis_text.split("风险提示")[1].split("\n\n")[0]
-            risk_items = re.findall(r'[•\-]\s*(.*?)(?=\n|$)', risk_section)
-            structured_result["risk_warnings"] = [item.strip() for item in risk_items if item.strip()]
+        # 提取风险提示（更精确的匹配）
+        risk_patterns = [r'风险提示[：:]\s*(.*?)(?=\n\n|\n【|$)', r'主要风险[：:]\s*(.*?)(?=\n\n|\n【|$)']
+        for pattern in risk_patterns:
+            risk_match = re.search(pattern, analysis_text)
+            if risk_match:
+                risk_text = risk_match.group(1)
+                risk_items = re.findall(r'[•\-]\s*(.*?)(?=\n\s*[•\-]|\n\n|\n【|$)', risk_text)
+                if risk_items:
+                    structured_result["风险提示"] = [item.strip() for item in risk_items if item.strip()]
+                break
 
         # 提取市场展望
         if "【综合评估】" in analysis_text:
             outlook_section = analysis_text.split("【综合评估】")[1]
-            structured_result["market_outlook"] = outlook_section[:500]  # 限制长度
+            # 取前300字符，避免过长
+            structured_result["市场展望"] = outlook_section[:300].strip()
 
         # 检查时效性说明
         if "2025" in analysis_text or "最新" in analysis_text or "近期" in analysis_text:
-            structured_result["timeliness_check"] = "包含2025年最新信息"
+            structured_result["时效性检查"] = "包含2025年最新信息"
         elif "2024" in analysis_text:
-            structured_result["timeliness_check"] = "注意：包含2024年信息，请谨慎参考"
+            structured_result["时效性检查"] = "注意：包含2024年信息，请谨慎参考"
+        elif "信息有限" in analysis_text or "缺乏" in analysis_text:
+            structured_result["时效性检查"] = "信息有限，建议通过专业渠道获取更多数据"
 
     except Exception as e:
         logger.error(f"解析AI分析结果失败: {e}")
@@ -678,24 +755,27 @@ def merge_news_results(result1, result2):
     """
     合并两个新闻搜索结果
     """
-    # 如果第一个结果没有新闻信息，直接返回第二个结果
-    if not result1.get('news'):
+    # 如果第一个结果没有市场动态信息，直接返回第二个结果
+    if not result1.get('市场动态'):
         return result2
 
-    # 如果第二个结果没有新闻信息，直接返回第一个结果
-    if not result2.get('news'):
+    # 如果第二个结果没有市场动态信息，直接返回第一个结果
+    if not result2.get('市场动态'):
         return result1
 
-    # 合并新闻信息
-    news1 = result1.get('news', [])
-    news2 = result2.get('news', [])
+    # 合并市场动态信息
+    news1 = result1.get('市场动态', [])
+    news2 = result2.get('市场动态', [])
 
     # 去重并过滤时效性
     merged_news = []
     seen_news = set()
 
     for news in news1 + news2:
-        if news not in seen_news and is_recent_news(news) and is_meaningful_news(news):
+        if (news not in seen_news and
+                is_recent_news(news) and
+                is_meaningful_news(news) and
+                is_real_news(news)):
             merged_news.append(news)
             seen_news.add(news)
 
@@ -715,7 +795,7 @@ def merge_news_results(result1, result2):
     merged_result = {
         "item_name": result1.get('item_name') or result2.get('item_name'),
         "search_time": get_beijing_time().isoformat(),
-        "news": merged_news[:20],
+        "市场动态": merged_news[:15],  # 限制数量
         "factors": merged_factors,
         "source": "Yandex & DuckDuckGo Search",
         "time_zone": "Asia/Shanghai (UTC+8)",
@@ -736,29 +816,87 @@ def merge_news_results(result1, result2):
 
 def generate_factor_chart(factors, item_name):
     """
-    生成影响因素饼图并保存为文件，返回文件名
+    生成影响因素饼图并保存为文件，返回文件名 - 根据分析结果动态绘制
     """
     if not factors:
+        logger.warning("没有影响因素数据，无法生成图表")
         return None
 
-    # 创建新的图形对象
-    fig, ax = plt.subplots(figsize=(12, 9))
+    # 数据验证和清理
+    valid_factors = {}
+    for factor, value in factors.items():
+        try:
+            # 确保值是数字且为正数
+            num_value = float(value)
+            if num_value > 0:
+                valid_factors[factor] = num_value
+        except (ValueError, TypeError):
+            logger.warning(f"无效的影响因素值: {factor}={value}")
 
-    # 准备数据
-    labels = list(factors.keys())
-    sizes = list(factors.values())
+    # 如果没有有效数据，使用基于6:2:2比例的默认值
+    if not valid_factors:
+        logger.warning("所有影响因素数据无效，使用默认比例")
+        valid_factors = {
+            "国际因素": 60.0,
+            "市场需求": 20.0,
+            "政策因素": 20.0
+        }
 
-    # 设置颜色
+    # 确保三个因素都存在
+    for factor in ["政策因素", "市场需求", "国际因素"]:
+        if factor not in valid_factors:
+            # 根据6:2:2比例分配默认值
+            if factor == "国际因素":
+                valid_factors[factor] = 60.0
+            elif factor == "市场需求":
+                valid_factors[factor] = 20.0
+            else:  # 政策因素
+                valid_factors[factor] = 20.0
+
+    # 确保总和为100
+    total = sum(valid_factors.values())
+    if total <= 0:
+        logger.warning("影响因素总和为0，使用默认比例")
+        valid_factors = {
+            "国际因素": 60.0,
+            "市场需求": 20.0,
+            "政策因素": 20.0
+        }
+        total = 100.0
+    else:
+        # 归一化
+        valid_factors = {k: v / total * 100 for k, v in valid_factors.items()}
+
+    # 创建更大的图形对象以提高清晰度
+    fig, ax = plt.subplots(figsize=(14, 10))
+
+    # 准备数据 - 按照特定顺序：国际因素、市场需求、政策因素
+    labels = ["国际因素", "市场需求", "政策因素"]
+    sizes = [round(float(valid_factors.get(label, 0)), 1) for label in labels]
+
+    # 修复颜色生成问题 - 使用安全的颜色值
     num_colors = len(labels)
     colors = []
-    for i in range(num_colors):
-        hue = i / max(num_colors, 1)
-        saturation = 0.7 + 0.3 * (i % 2)
-        value = 0.8 + 0.2 * ((i // 2) % 2)
-        r, g, b = colorsys.hsv_to_rgb(hue, saturation, value)
-        colors.append((r, g, b))
 
-    # 绘制饼图
+    # 使用预定义的安全颜色方案，避免HSV转换问题
+    safe_colors = [
+        (0.2, 0.6, 0.8),  # 蓝色 - 国际因素
+        (0.8, 0.4, 0.2),  # 橙色 - 市场需求
+        (0.4, 0.7, 0.3),  # 绿色 - 政策因素
+    ]
+
+    for i in range(num_colors):
+        if i < len(safe_colors):
+            colors.append(safe_colors[i])
+        else:
+            # 简单的颜色循环，确保在0-1范围内
+            r = (i * 0.618) % 1.0
+            g = (i * 0.382) % 1.0
+            b = (i * 0.236) % 1.0
+            colors.append((r, g, b))
+
+    # 绘制饼图，使用轻微分离效果
+    explode = [0.02] * len(labels)  # 轻微分离每个部分
     wedges, texts, autotexts = ax.pie(
         sizes,
         labels=labels,
@@ -766,28 +904,31 @@ def generate_factor_chart(factors, item_name):
         autopct='%1.1f%%',
         startangle=90,
         shadow=True,
-        textprops={'fontsize': 10}
+        explode=explode,
+        textprops={'fontsize': 12, 'fontweight': 'bold'}  # 增加字体大小和粗细
     )
 
     # 美化百分比文本
     for autotext in autotexts:
         autotext.set_color('white')
         autotext.set_fontweight('bold')
-        autotext.set_fontsize(9)
+        autotext.set_fontsize(11)
 
-    # 添加标题
+    # 添加更清晰的标题
     current_time = get_beijing_time().strftime('%Y年%m月%d日')
-    ax.set_title(f'{item_name}价格影响因素分析\n(基于{current_time}数据)', fontsize=16, fontweight='bold', pad=20)
+    ax.set_title(f'{item_name}价格影响因素分析\n(基于{current_time}数据分析)',
+                 fontsize=18, fontweight='bold', pad=25)
 
-    # 添加图例
-    legend_labels = [f"{k}: {v}%" for k, v in factors.items()]
+    # 添加更详细的图例
+    legend_labels = [f"{k}: {v}%" for k, v in valid_factors.items()]
     ax.legend(
         wedges,
         legend_labels,
-        title="影响因素",
+        title="影响因素详情",
         loc="center left",
-        bbox_to_anchor=(1, 0, 0.5, 1),
-        fontsize=10
+        bbox_to_anchor=(1.1, 0, 0.5, 1),
+        fontsize=11,
+        title_fontsize=12
     )
 
     # 确保饼图是圆的
@@ -802,9 +943,16 @@ def generate_factor_chart(factors, item_name):
     filename = f"{safe_item_name}_{uuid.uuid4().hex}.png"
     filepath = os.path.join(IMAGE_DIR, filename)
 
-    # 保存图片
-    plt.savefig(filepath, format='png', dpi=120, bbox_inches='tight')
-    plt.close(fig)
+    try:
+        # 保存更高分辨率的图片
+        plt.savefig(filepath, format='png', dpi=150, bbox_inches='tight',
+                    facecolor='white', edgecolor='none')
+        plt.close(fig)
+        logger.info(f"生成饼图成功: {filename}, 因素比例: {valid_factors}")
+    except Exception as e:
+        logger.error(f"保存饼图失败: {e}")
+        plt.close(fig)
+        return None
 
     # 清理旧图片
     cleanup_old_images()
@@ -839,20 +987,25 @@ def search_item_news(item_name):
     yandex_result = yandex_search_news(item_name)
 
     # 如果Yandex搜索结果质量不好，使用DuckDuckGo搜索
-    meaningful_news_count = len([n for n in yandex_result.get('news', []) if is_meaningful_news(n)])
-    if not yandex_result.get('news') or meaningful_news_count < 3:
+    meaningful_news_count = len(
+        [n for n in yandex_result.get('市场动态', []) if is_meaningful_news(n) and is_real_news(n)])
+    if not yandex_result.get('市场动态') or meaningful_news_count < 2:
         duckduckgo_result = duckduckgo_search_news(item_name)
         yandex_result = merge_news_results(yandex_result, duckduckgo_result)
 
     # 提取和分类影响因素
-    meaningful_news = [n for n in yandex_result.get('news', []) if is_meaningful_news(n)]
+    meaningful_news = [n for n in yandex_result.get('市场动态', []) if is_meaningful_news(n) and is_real_news(n)]
     if meaningful_news:
         factors = extract_and_classify_factors(meaningful_news, item_name)
         yandex_result['factors'] = factors
 
-        image_filename = generate_factor_chart(factors, item_name)
-        if image_filename:
-            yandex_result["chart_url"] = f"/images/{image_filename}"
+        try:
+            image_filename = generate_factor_chart(factors, item_name)
+            if image_filename:
+                yandex_result["chart_url"] = f"/images/{image_filename}"
+        except Exception as e:
+            logger.error(f"生成饼图失败: {e}")
+            # 不影响主要功能，继续执行
 
     # 使用AI分析
     if meaningful_news or yandex_result.get('factors'):
@@ -863,3 +1016,4 @@ def search_item_news(item_name):
             yandex_result["structured_analysis"] = structured_analysis
 
     return yandex_result
+
