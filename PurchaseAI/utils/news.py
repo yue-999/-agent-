@@ -320,9 +320,9 @@ def setup_agent():
         - 动态3: [简要摘要] [日期/来源] [时效性说明]
 
         【价格影响因素分析】
-        1. 政策因素: [详细分析]
-        2. 市场需求: [详细分析]
-        3. 国际因素: [详细分析]
+        - 政策因素分析总结: [基于实际政策变化，提供简洁明确的总结，突出关键政策影响]
+        - 市场需求分析总结: [基于实际需求变化，提供简洁明确的总结，突出关键需求影响]
+        - 国际因素分析总结: [基于国际形势变化，提供简洁明确的总结，突出关键国际影响]
 
         【采购策略建议】
         - 时机建议: [采购时机评估]
@@ -336,6 +336,7 @@ def setup_agent():
         5. 优先选择权威来源的信息
         6. 确保所有市场动态都是最近一个月内的
         7. 提供具体的数据和事实支持
+        8. 在价格影响因素分析部分，确保三个因素的分析总结清晰分开，每个总结都要简洁明确
         """
     )
 
@@ -630,7 +631,7 @@ def analyze_news_with_ai(item_name, news_data):
         # 准备全面的分析查询
         current_time = get_beijing_time().strftime('%Y年%m月%d日 %H:%M')
 
-        # 构建更具体的查询，强调需要真实市场动态
+        # 构建更具体的查询，强调需要真实市场动态和清晰的因素分析总结
         query = f"""
         请基于搜索到的真实市场动态信息对{item_name}进行全面的专业市场分析（基于北京时间{current_time}）：
 
@@ -640,9 +641,13 @@ def analyze_news_with_ai(item_name, news_data):
 
         请特别注意：
         1. 只分析基于真实市场动态事件的信息
-        2. 在价格影响因素分析中，请按照政策因素、市场需求、国际因素三个方面分析
+        2. 在价格影响因素分析中，请按照以下三个明确的方面进行分析，每个方面都要提供简洁明确的总结：
+           - 政策因素分析总结: [基于实际政策变化，提供简洁明确的总结，突出关键政策影响]
+           - 市场需求分析总结: [基于实际需求变化，提供简洁明确的总结，突出关键需求影响] 
+           - 国际因素分析总结: [基于国际形势变化，提供简洁明确的总结，突出关键国际影响]
         3. 如果市场动态数量有限或质量不高，请明确指出信息局限性
         4. 避免基于推测或假设进行分析
+        5. 每个因素的分析总结都要清晰分开，便于阅读和理解
 
         请提供以下四个方面的详细分析：
 
@@ -652,9 +657,9 @@ def analyze_news_with_ai(item_name, news_data):
            - 分析动态对市场的实际影响
 
         2. 【价格影响因素分析】
-           - 政策因素分析: [基于实际政策变化分析]
-           - 市场需求分析: [基于实际需求变化分析] 
-           - 国际因素分析: [基于国际形势变化分析]
+           - 政策因素分析总结: [基于实际政策变化，提供简洁明确的总结，突出关键政策影响]
+           - 市场需求分析总结: [基于实际需求变化，提供简洁明确的总结，突出关键需求影响] 
+           - 国际因素分析总结: [基于国际形势变化，提供简洁明确的总结，突出关键国际影响]
 
         3. 【采购策略建议】
            - 基于实际市场情况提出建议
@@ -671,6 +676,7 @@ def analyze_news_with_ai(item_name, news_data):
         - 如果信息有限，请诚实说明
         - 提供具体的数字和事实支持
         - 在分析中引用影响因素权重数据
+        - 确保三个因素的分析总结清晰分开，每个总结都要简洁明确
         """
 
         # 执行分析
@@ -688,7 +694,11 @@ def parse_ai_analysis(analysis_text):
     """
     structured_result = {
         "市场动态": [],
-        "价格因素": [],
+        "价格因素分析": {
+            "政策因素": "",
+            "市场需求": "",
+            "国际因素": ""
+        },
         "采购建议": [],
         "风险提示": [],
         "市场展望": "",
@@ -704,13 +714,27 @@ def parse_ai_analysis(analysis_text):
             structured_result["市场动态"] = [item.strip() for item in news_items if
                                              item.strip() and len(item.strip()) > 10]
 
-        # 解析价格因素
+        # 解析价格因素分析 - 分别提取三个因素的总结
         if "【价格影响因素分析】" in analysis_text:
             factors_section = analysis_text.split("【价格影响因素分析】")[1].split("【")[0]
-            # 提取关键因素
-            for factor in ["政策因素", "市场需求", "国际因素"]:
-                if factor in factors_section:
-                    structured_result["价格因素"].append(factor)
+
+            # 提取政策因素分析总结
+            policy_match = re.search(r'政策因素分析总结[：:]\s*(.*?)(?=\n\s*(?:市场需求分析总结|国际因素分析总结|【|$))',
+                                     factors_section)
+            if policy_match:
+                structured_result["价格因素分析"]["政策因素"] = policy_match.group(1).strip()
+
+            # 提取市场需求分析总结
+            demand_match = re.search(r'市场需求分析总结[：:]\s*(.*?)(?=\n\s*(?:国际因素分析总结|政策因素分析总结|【|$))',
+                                     factors_section)
+            if demand_match:
+                structured_result["价格因素分析"]["市场需求"] = demand_match.group(1).strip()
+
+            # 提取国际因素分析总结
+            international_match = re.search(
+                r'国际因素分析总结[：:]\s*(.*?)(?=\n\s*(?:政策因素分析总结|市场需求分析总结|【|$))', factors_section)
+            if international_match:
+                structured_result["价格因素分析"]["国际因素"] = international_match.group(1).strip()
 
         # 解析采购建议
         if "【采购策略建议】" in analysis_text:
@@ -1016,4 +1040,3 @@ def search_item_news(item_name):
             yandex_result["structured_analysis"] = structured_analysis
 
     return yandex_result
-
