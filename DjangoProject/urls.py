@@ -17,8 +17,11 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path, include
 
+from Text2SQL.service.controller.sql_controller import generate_sql
+
 urlpatterns = [
     # path('admin/', admin.site.urls),
+    path('api/text2sql/generate/', generate_sql, name='text2sql-generate'),
     path('', include('user.index.url.urls')),
     path('contract/', include('user.ContractAgent.url.urls')),
     path('api/purchase/', include('PurchaseAI.urls')),
