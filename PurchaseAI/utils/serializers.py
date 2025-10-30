@@ -239,7 +239,7 @@ class PurchaseReturnItemSerializer(serializers.ModelSerializer):
     id = serializers.CharField(source='product.product_code', read_only=True)
     product_name = serializers.CharField(source='product.product_name', read_only=True)
     unit = serializers.CharField(source='product.unit', read_only=True)
-    return_quantity = serializers.CharField(source='quantity', write_only=True, required=False)
+    return_quantity = serializers.CharField(source='quantity', required=False)
     unit_price = serializers.DecimalField(source='product.purchase_price', max_digits=10, decimal_places=2, read_only=True)
     subtotal = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
     return_reason = serializers.CharField()

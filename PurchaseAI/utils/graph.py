@@ -9,15 +9,16 @@ import json
 import re
 from typing import Literal, TypedDict
 
+from dotenv import load_dotenv
 from langchain.chains.sql_database.query import create_sql_query_chain
 from langchain_community.utilities import SQLDatabase
-from langchain_deepseek import ChatDeepSeek
+from langchain_ollama import ChatOllama
 from langchain_tavily import TavilySearch
 from langgraph.constants import END
 from langgraph.graph import StateGraph
-from dotenv import load_dotenv
 
 load_dotenv()
+
 
 # ========== 定义状态 ==========
 class ProcurementState(TypedDict):
@@ -71,51 +72,140 @@ def query_db(state: ProcurementState):
     )
     chain = create_sql_query_chain(llm=model, db=db)
     history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
-    user_question = f"""
-        请基于数据库中已有的表结构，生成一个SQL查询语句：
-        1. 必须返回所有字段，使用 `SELECT *`。
-        2. 必须关联外键。
-        3. 严禁生成 INSERT / UPDATE / DELETE / CREATE / SET 等非查询语句。
-        4. 只输出 SQL 语句本身，不要附加说明，也不要加 ```sql ``` 包裹。
-        5. 当请求是创建订单时只查询是否有相关商品。
-        6. 当请求是修改订单时，需要完整查询该订单有关联的商品信息。
-        以下是用户之前的提问历史：
-        {history_text}
-        创建和修改订单需要用到的信息有：
-        {{
-            "order_number": "",
-            "supplier_code": "",
-            "supplier_name": "",
-            "warehouse": "",
-            "supplier_address": "",
-            "contact_person": "",
-            "contact_phone": "",
-            "status": "",
-            "create_by": ,
-            "create_time": "",
-            "expected_arrival_time": "",
-            "items": [
-                {{
-                    "product": ,
-                    "product_name": "",
-                    "unit": "",
-                    "quantity": ,
-                    "purchase_price": "",
-                    "subtotal": ""
-                }},
-                {{
-                    "product": ,
-                    "product_name": "",
-                    "unit": "",
-                    "quantity": ,
-                    "purchase_price": "",
-                    "subtotal": ""
-                }}
-            ],
-            "total_amount": ""
-        }}
-        
-        查询需求：{state['query']}
+    # 数据库表及字段整理
+    db_schema = {
+        "agent_catalog": ["api_code", "name", "type", "description", "created_at", "updated_at"],
+        "agent_usage": ["id", "user_id", "api_code", "use_count", "last_used_at"],
+        "api_history": ["id", "api_code", "request_params", "response_data", "response_status", "client_ip",
+                        "user_agent", "request_duration", "invoker_user_id", "created_at"],
+        "api_resources": ["id", "name", "code", "api_path", "http_method", "description", "category", "status",
+                          "is_public", "created_at", "updated_at"],
+        "auth_group": ["id", "name"],
+        "auth_group_permissions": ["id", "group_id", "permission_id"],
+        "auth_permission": ["id", "name", "content_type_id", "codename"],
+        "contract_assessment_sessions": ["id", "user_id", "session_title", "original_file_name", "file_hash",
+                                         "session_data", "status", "created_at", "updated_at", "completed_at"],
+        "conversation_message": ["message_id", "session_id", "role", "content", "created_at"],
+        "conversation_session": ["session_id", "user_id", "created_at", "updated_at"],
+        "django_admin_log": ["id", "action_time", "object_id", "object_repr", "action_flag", "change_message",
+                             "content_type_id", "user_id"],
+        "django_content_type": ["id", "app_label", "model"],
+        "django_migrations": ["id", "app", "name", "applied"],
+        "django_session": ["session_key", "session_data", "expire_date"],
+        "permission_resources": ["id", "permission_id", "resource_api_id", "permission_level", "created_at"],
+        "permissions": ["id", "name", "description", "type", "status", "created_at", "updated_at", "api_path",
+                        "http_method", "is_public"],
+        "procurement_requirements": ["id", "requirement_id", "content", "parsed_items", "budget_limit",
+                                     "urgency_level", "status", "ai_recommendations", "create_time"],
+        "product_prices_history": ["record_id", "id", "product_name", "low_price", "high_price", "avg_price",
+                                   "change", "date_time", "tips", "crawl_time"],
+        "products": ["id", "product_code", "product_name", "unit", "purchase_price", "created_by", "updated_by"],
+        "purchase_approval": ["id", "purchase_order_id", "approver_id", "approve_time", "result", "COMMENT"],
+        "purchase_order_item": ["id", "purchase_order_id", "product_id", "quantity", "subtotal"],
+        "purchase_orders": ["id", "order_number", "supplier_id", "buyer_id", "warehouse", "create_time",
+                            "expected_arrival_time", "STATUS"],
+        "purchase_payment": ["id", "payment_number", "purchase_order_id", "payment_amount", "payment_time", "payer_id"],
+        "purchase_receipt": ["id", "receipt_number", "purchase_order_id", "logistics_company", "receiver_id",
+                             "receiver_phone", "receive_time", "received_quantity"],
+        "purchase_return_approval": ["id", "return_order_id", "approver_id", "approve_time", "result", "COMMENT"],
+        "purchase_return_item": ["id", "return_order_id", "product_id", "quantity", "return_reason", "subtotal"],
+        "purchase_return_logistics": ["id", "return_order_id", "logistics_company", "tracking_number", "sender_id",
+                                      "send_address", "send_time", "expected_delivery_time"],
+        "purchase_return_orders": ["id", "return_order_number", "purchase_order_id", "warehouse", "create_time",
+                                   "STATUS", "return_amount", "created_by", "created_by_id", "expected_return_time"],
+        "purchase_return_refund": ["id", "refund_number", "return_order_id", "refund_amount", "refund_time", "payee",
+                                   "operator_id"],
+        "role_permissions": ["id", "role_id", "permission_id", "created_at"],
+        "roles": ["id", "name", "description", "status", "created_at", "updated_at"],
+        "session_api_history": ["id", "created_at", "api_history_id", "session_id"],
+        "suppliers": ["id", "supplier_code", "supplier_name", "address", "contact_person", "contact_phone",
+                      "created_by", "updated_by"],
+        "tasks": ["id", "user_id", "title", "status", "due_date", "created_at", "updated_at"],
+        "user_roles": ["id", "user_id", "role_id", "created_at"],
+        "users": ["id", "username", "password", "email", "status", "usci", "business_license", "created_at",
+                  "updated_at"]
+    }
+
+    # 提示词模板
+    if "退货" or "退单" or "退" in state["query"]:
+        user_question = f"""
+            请基于数据库中已有的表结构，生成一个SQL查询语句：
+            1. 必须返回所有字段，使用 `SELECT *`。
+            2. 必须关联外键。
+            3. 严禁生成 INSERT / UPDATE / DELETE / CREATE / SET 等非查询语句。
+            4. 只输出 SQL 语句本身，不要附加说明，也不要加 ```sql ``` 包裹。
+            5. 必须关联完整商品信息
+            以下是用户之前的提问历史：
+            {history_text}
+            数据库表及字段（严格使用这些名称）：
+            {db_schema}
+            创建和修改退单需要用到的信息有：
+            {{
+                "return_order_number": "",
+                "order_number": "",
+                "supplier_code": "",
+                "supplier_name": "",
+                "warehouse": "",
+                "supplier_address": "",
+                "contact_person": "",
+                "contact_phone": "",
+                "status": "",
+                "create_by": ,
+                "create_time": "",
+                "expected_arrival_time": "",
+                "items": [
+                    {{
+                        "product": ,
+                        "product_name": "",
+                        "unit": "",
+                        "quantity": ,
+                        "purchase_price": "",
+                        "subtotal": "",
+                        "return_reason": ""
+                    }}
+                ],
+                "total_amount": ""
+            }}
+            查询需求：{state['query']}
+        """
+    else:
+        user_question = f"""
+            请基于数据库中已有的表结构，生成一个SQL查询语句：
+            1. 必须返回所有字段，使用 `SELECT *`。
+            2. 必须关联外键。
+            3. 严禁生成 INSERT / UPDATE / DELETE / CREATE / SET 等非查询语句。
+            4. 只输出 SQL 语句本身，不要附加说明，也不要加 ```sql ``` 包裹。
+            5. 必须关联完整商品信息
+            以下是用户之前的提问历史：
+            {history_text}
+            数据库表及字段（严格使用这些名称）：
+            {db_schema}
+            创建和修改订单需要用到的信息有：
+            {{
+                "order_number": "",
+                "supplier_code": "",
+                "supplier_name": "",
+                "warehouse": "",
+                "supplier_address": "",
+                "contact_person": "",
+                "contact_phone": "",
+                "status": "",
+                "create_by": ,
+                "create_time": "",
+                "expected_arrival_time": "",
+                "items": [
+                    {{
+                        "product": ,
+                        "product_name": "",
+                        "unit": "",
+                        "quantity": ,
+                        "purchase_price": "",
+                        "subtotal": ""
+                    }}
+                ],
+                "total_amount": ""
+            }}
+            查询需求：{state['query']}
         """
 
     try:
@@ -128,7 +218,7 @@ def query_db(state: ProcurementState):
         sql_str = re.sub(r"(?i)^sqlquery:\s*", "", sql_str).strip()
         sql_str = re.sub(r"^```sql\s*", "", sql_str, flags=re.IGNORECASE).strip()
         sql_str = re.sub(r"```$", "", sql_str).strip()
-
+        print(sql_str)
         # 3. 执行 SQL
         result = db.run(sql_str)
         if state['intent'] == "query_db":
@@ -139,12 +229,11 @@ def query_db(state: ProcurementState):
 
     return {"db_result": sql_str, "exec_result": result, "ai_result": ai_result}
 
-
 def web_search(state: ProcurementState):
     """联网搜索商品信息"""
     history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
     query = model.invoke(
-        f"请根据用户需求生成联网搜索的关键词，用户的历史提问历史为：{history_text}，简短（不超过100字）且包含主要商品名称：{state['query']}").content
+        f"请根据用户需求生成联网搜索的关键词，用户的历史提问历史为：{history_text}，简短（一定不超过100字）且包含主要商品名称：{state['query']}").content
     results = search_tool.invoke({"query": query})
     return {"web_result": str(results)}
 
@@ -152,7 +241,55 @@ def web_search(state: ProcurementState):
 def create_order(state: ProcurementState):
     """生成采购订单"""
     history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
-    prompt = f"""
+    if "退货" or "退单" or "退" in state["query"]:
+        prompt = f"""
+            你是采购助手，根据以下信息生成采购订单 JSON。并更新创建时间和期望到达时间。
+            用户的历史提问历史为：{history_text}
+            用户需求: {state['query']}
+            数据库结果: {state['exec_result']}
+            联网结果: {state['web_result']}
+
+            返回新退单的 JSON，字段结构必须填写满所有字段，填入的字段要符合Json格式，若历史订单没有相关商品信息，则采用联网结果填入：
+            {{
+              "return_order_number": "",
+              "order_number": "",
+              "supplier_code": "",
+              "supplier_name": "",
+              "warehouse": "",
+              "supplier_address":"",
+              "contact_person":"",
+              "contact_phone":"",
+              "status":"draft",
+              "create_by":2, //userid,
+              "create_time":"2025-09-03T10:00:00Z",
+              "expected_arrival_time": "2025-09-10T10:00:00Z",
+              "items": [
+                {{
+                  "product": 1,  // 商品ID，不是商品编码
+                  "product_name": "商品A",
+                  "unit": "件",
+                  "quantity": 10,
+                  "purchase_price": "100.00",
+                  "subtotal": "1000.00",
+                  "return_reason": ""
+                }},
+                {{
+                  "product": 2,
+                  "product_name": "商品B",
+                  "unit": "个",
+                  "quantity": 10,
+                  "purchase_price": "50.00",
+                  "subtotal": "500.00",
+                  "return_reason": ""
+                }}
+              ],
+              "total_amount": "1500.00"
+            }}
+
+            ⚠️ 请严格输出 JSON，不要有多余解释。
+            """
+    else:
+        prompt = f"""
     你是采购助手，根据以下信息生成采购订单 JSON。并更新创建时间和期望到达时间。
     用户的历史提问历史为：{history_text}
     用户需求: {state['query']}
@@ -209,48 +346,95 @@ def create_order(state: ProcurementState):
 def update_order(state: ProcurementState):
     """修改采购订单"""
     history_text = "\n".join([f"- {h}" for h in state["history"]]) if state["history"] else "（无历史记录）"
-    prompt = f"""
-    你是采购助手，根据以下信息修改采购订单 JSON。必须根据原订单信息更改，根据用户需求生成新订单，并更新create_time和expected_arrival_time字段。
-    用户的历史提问历史为：{history_text}
-    用户需求: {state['query']}
-    数据库结果: {state['exec_result']}
-
-    返回订单更新 JSON，字段结构必须填满所有字段，填入的字段要符合Json格式：
-    {{
-      "order_number": "",
-      "supplier_code": "",
-      "supplier_name": "",
-      "warehouse": "",
-      "supplier_address":"",
-      "contact_person":"",
-      "contact_phone":"",
-      "status":"draft",
-      "create_by":2, //userid
-      "create_time":"2025-09-03T10:00:00Z", // 订单创建时间
-      "expected_arrival_time": "2025-09-10T10:00:00Z", // 订单期望到达时间
-      "items": [
+    if "退货" or "退单" or "退" in state["query"]:
+        prompt = f"""
+        你是采购助手，根据以下信息修改采购订单 JSON。必须根据原订单信息更改，根据用户需求生成新订单，并更新create_time和expected_arrival_time字段。
+        用户的历史提问历史为：{history_text}
+        用户需求: {state['query']}
+        数据库结果: {state['exec_result']}
+    
+        返回退单更新 JSON，字段结构必须填满所有字段，填入的字段要符合Json格式：
         {{
-          "product": 1,  // 商品ID，不是商品编码
-          "product_name": "商品A",
-          "unit": "件",
-          "quantity": 10,
-          "purchase_price": "100.00",
-          "subtotal": "1000.00"
-        }},
-        {{
-          "product": 2,
-          "product_name": "商品B",
-          "unit": "个",
-          "quantity": 10,
-          "purchase_price": "50.00",
-          "subtotal": "500.00"
+          "return_order_number": "",
+          "order_number": "",
+          "supplier_code": "",
+          "supplier_name": "",
+          "warehouse": "",
+          "supplier_address":"",
+          "contact_person":"",
+          "contact_phone":"",
+          "status":"draft",
+          "create_by":2, //userid
+          "create_time":"2025-09-03T10:00:00Z", // 订单创建时间
+          "expected_arrival_time": "2025-09-10T10:00:00Z", // 订单期望到达时间
+          "items": [
+            {{
+              "product": 1,  // 商品ID，不是商品编码
+              "product_name": "商品A",
+              "unit": "件",
+              "quantity": 10,
+              "purchase_price": "100.00",
+              "subtotal": "1000.00",
+              "return_reason": ""
+            }},
+            {{
+              "product": 2,
+              "product_name": "商品B",
+              "unit": "个",
+              "quantity": 10,
+              "purchase_price": "50.00",
+              "subtotal": "500.00",
+              "return_reason": ""
+            }}
+          ],
+          "total_amount": "1500.00"
         }}
-      ],
-      "total_amount": "1500.00"
-    }}
-
-    ⚠️ 请严格输出 JSON，不要有多余解释。
-    """
+    
+        ⚠️ 请严格输出 JSON，不要有多余解释。
+        """
+    else:
+        prompt = f"""
+        你是采购助手，根据以下信息修改采购订单 JSON。必须根据原订单信息更改，根据用户需求生成新订单，并更新create_time和expected_arrival_time字段。
+        用户的历史提问历史为：{history_text}
+        用户需求: {state['query']}
+        数据库结果: {state['exec_result']}
+    
+        返回订单更新 JSON，字段结构必须填满所有字段，填入的字段要符合Json格式：
+        {{
+          "order_number": "",
+          "supplier_code": "",
+          "supplier_name": "",
+          "warehouse": "",
+          "supplier_address":"",
+          "contact_person":"",
+          "contact_phone":"",
+          "status":"draft",
+          "create_by":2, //userid
+          "create_time":"2025-09-03T10:00:00Z", // 订单创建时间
+          "expected_arrival_time": "2025-09-10T10:00:00Z", // 订单期望到达时间
+          "items": [
+            {{
+              "product": 1,  // 商品ID，不是商品编码
+              "product_name": "商品A",
+              "unit": "件",
+              "quantity": 10,
+              "purchase_price": "100.00",
+              "subtotal": "1000.00"
+            }},
+            {{
+              "product": 2,
+              "product_name": "商品B",
+              "unit": "个",
+              "quantity": 10,
+              "purchase_price": "50.00",
+              "subtotal": "500.00"
+            }}
+          ],
+          "total_amount": "1500.00"
+        }}
+    
+        ⚠️ 请严格输出 JSON，不要有多余解释。
+        """
     text = model.invoke(prompt).content
     # print(text)
     try:
@@ -278,6 +462,7 @@ def chat_bot(state: ProcurementState):
     # print(text)
     message = model.invoke(text).content
     return {"ai_result": message.strip()}
+
 
 def plan(state: ProcurementState):
     """
@@ -317,6 +502,7 @@ def plan(state: ProcurementState):
     except Exception:
         needs = {"error": "需求规划失败", "raw": text}
     return {"plan": needs}
+
 
 # ========== 构建图 ==========
 graph = StateGraph(ProcurementState)
@@ -364,6 +550,7 @@ graph.add_edge("plan", END)
 
 # ========== 初始化 ==========
 # 初始化 OpenAI 模型和 Memory
-model = ChatDeepSeek(model="deepseek-chat", temperature=0.01)
+# model = ChatDeepSeek(model="deepseek-chat", temperature=0.01)
+model = ChatOllama(model="Qwen3:32B", temperature=0.01, base_url="http://192.168.100.210:11434")
 search_tool = TavilySearch(max_results=3, topic="general")
 procurement_agent = graph.compile()
