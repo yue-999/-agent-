@@ -17,6 +17,7 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import path, include
 
+import search_app
 from Text2SQL.service.controller.sql_controller import generate_sql
 
 urlpatterns = [
@@ -25,4 +26,6 @@ urlpatterns = [
     path('', include('user.index.url.urls')),
     path('contract/', include('user.ContractAgent.url.urls')),
     path('api/purchase/', include('PurchaseAI.urls')),
+    path('',include('search_app.urls') ),
+    path('',include("Seek_source.urls")),
 ]
